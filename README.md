@@ -85,6 +85,26 @@ right-click Diskly in Applications → **Open** → **Open** in the prompt, or g
   install on quit (via [Sparkle](https://sparkle-project.org)). A "Check for
   Updates…" item lives in the app menu.
 
+## CLI
+
+A tiny command-line front end to the same scanner, handy for shells and coding
+agents (call it via Bash). Build with `make cli`, then:
+
+```sh
+cli/diskly <path> [--depth N] [--top N] [--json]   # defaults: depth 1, top 20
+```
+
+```
+$ cli/diskly ~/.cache --top 3
+9.4G  /Users/me/.cache  (292419 items)
+5.0G    ██████████▋           53% /Users/me/.cache/uv/
+1.9G    ████                  20% /Users/me/.cache/whisper/
+1.5G    ███▎                  16% /Users/me/.cache/codex-runtimes/
+```
+
+Bars and percentages are relative to the parent folder. `--json` emits
+`{path, bytes, items, children}` recursively. Sizes are allocated bytes, like the app.
+
 ## Build & run
 
 ```sh

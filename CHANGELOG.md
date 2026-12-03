@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `diskly` command-line tool (`make cli`): size breakdown with bar chart or JSON, for shells and agents
+
+
 ## v0.11.0 — 2026-11-02
 
 ### Changed
