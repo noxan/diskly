@@ -178,6 +178,11 @@ struct CleanupView: View {
                 var freed: [String: Int64] = [:]
                 var undo: UndoCleanup?
                 for target in targets {
+                    if let bundleID = target.quitFirst,
+                       !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
+                        failures.append("Quit \(target.name.split(separator: " ").first ?? "the app") first, then try \(target.name) again.")
+                        continue
+                    }
                     do {
                         switch target.action {
                     case .trashContents(let urls):
@@ -343,6 +348,7 @@ private struct CleanupTarget: Identifiable, Sendable {
     let action: CleanupAction
     let message: String
     let mode: CleanupMode
+    var quitFirst: String?
     var id: String { name }
 
     static var all: [CleanupTarget] {
@@ -422,6 +428,12 @@ private struct CleanupTarget: Identifiable, Sendable {
                 home.appending(path: "Library/Caches/Dia"),
                 home.appending(path: "Library/Caches/company.thebrowser.dia")
             ]),
+            fileTarget("Ardia", icon: "globe", urls: [
+                home.appending(path: "Library/Caches/com.ardia.browser")
+            ]),
+            fileTarget("Zen", icon: "globe", urls: [
+                home.appending(path: "Library/Caches/zen")
+            ]),
             fileTarget("Spotify", icon: "music.note", urls: [
                 home.appending(path: "Library/Caches/com.spotify.client")
             ]),
@@ -448,6 +460,11 @@ private struct CleanupTarget: Identifiable, Sendable {
             fileTarget("Adobe", icon: "paintbrush.fill", urls: [
                 home.appending(path: "Library/Caches/Adobe")
             ]),
+            fileTarget("Codex runtimes", icon: "shippingbox.fill",
+                       urls: [home.appending(path: ".cache/codex-runtimes")], mode: .prune),
+            fileTarget("Photos search index", icon: "photo.fill", urls: [
+                home.appending(path: "Pictures/Photos Library.photoslibrary/database/search/Spotlight")
+            ], mode: .prune, quitFirst: "com.apple.Photos"),
             fileTarget("Cypress", icon: "checkmark.circle.fill", urls: [cypressCache], mode: .prune)
         ] + (playwrightCache.map {
             [fileTarget("Playwright browsers", icon: "globe", urls: [$0], mode: .prune)]
@@ -455,11 +472,12 @@ private struct CleanupTarget: Identifiable, Sendable {
     }
 
     private static func fileTarget(_ name: String, icon: String,
-                                   urls: [URL], mode: CleanupMode = .safe) -> CleanupTarget {
+                                   urls: [URL], mode: CleanupMode = .safe,
+                                   quitFirst: String? = nil) -> CleanupTarget {
         .init(name: name, icon: icon, sizeSource: .files(urls),
               action: .trashContents(urls),
               message: "Diskly will move \(name)'s disposable cache to the Trash.",
-              mode: mode)
+              mode: mode, quitFirst: quitFirst)
     }
 
     private static func configuredPath(_ keys: [String],
