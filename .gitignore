@@ -67,3 +67,4 @@ fastlane/test_output
 bench/scan-bench
 bench/bench
 .gstack/
+cli/diskly

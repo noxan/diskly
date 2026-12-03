@@ -41,13 +41,23 @@ ZIP_DIST  = $(APP)-dist.zip
 BENCH_BIN   = bench/bench
 BENCH_PATH ?= ~/Library
 
-.PHONY: share dist sign notarize staple verify clean build zip open bench
+.PHONY: share dist sign notarize staple verify clean build zip open bench cli
 
 bench: $(BENCH_BIN)
 	./$(BENCH_BIN) "$(BENCH_PATH)"
 
 $(BENCH_BIN): bench/bench.swift Diskly/Scanner.swift
 	swiftc -O bench/bench.swift Diskly/Scanner.swift -o $(BENCH_BIN)
+
+# --- CLI: size breakdown for agents/shells ---------------------------------
+# `make cli` compiles cli/diskly.swift + Diskly/Scanner.swift into cli/diskly
+# (gitignored). Usage: cli/diskly <path> [--depth N] [--top N] [--json]
+CLI_BIN = cli/diskly
+
+cli: $(CLI_BIN)
+
+$(CLI_BIN): cli/diskly.swift Diskly/Scanner.swift
+	swiftc -O cli/diskly.swift Diskly/Scanner.swift -o $(CLI_BIN)
 
 # --- Internal testing: ad-hoc build zipped for sharing -----------------------
 # Build a Release .app, zip it for sharing. Recipients bypass Gatekeeper with
@@ -74,7 +84,7 @@ dist: sign notarize staple verify
 
 clean:
 	-@if [ -d $(BUILD_DIR) ]; then mv $(BUILD_DIR) $(BUILD_DIR).old && (rm -rf $(BUILD_DIR).old &); fi
-	rm -f $(ZIP_SHARE) $(ZIP_DIST) $(BENCH_BIN)
+	rm -f $(ZIP_SHARE) $(ZIP_DIST) $(BENCH_BIN) $(CLI_BIN)
 
 build: clean
 	xcodebuild -project $(PROJECT) -target $(TARGET) -configuration Release \
