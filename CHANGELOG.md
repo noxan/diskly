@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- cleanup targets for Ardia and Zen browser caches, Codex runtimes, and the Photos search index (Photos must be quit)
+
 ## v0.11.0 — 2026-11-02
 
 ### Changed
