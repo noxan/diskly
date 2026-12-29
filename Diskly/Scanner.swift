@@ -38,10 +38,17 @@ nonisolated private struct InodeKey: Hashable, Sendable {
     let dev: dev_t; let ino: ino_t
 }
 
-/// Identity of a file's data: the APFS clone id (common to clones and
-/// hardlinks), or the file id of a hardlink on volumes without clone ids.
+/// Which data a file holds, for files that may not be its only holder.
 nonisolated struct ShareKey: Hashable, Sendable {
-    let dev: dev_t; let id: UInt64
+    let dev: dev_t
+    let clone: UInt64   // APFS clone id; 0 where the volume has none
+    let link: UInt64    // file id if hardlinked, else 0
+}
+
+/// One thing a scan has charged: a clone id at one size, or a hardlinked file
+/// (size -1: it stays the same file however it changes).
+nonisolated struct Claim: Hashable, Sendable {
+    let dev: dev_t; let id: UInt64; let size: Int64
 }
 
 /// Per-scan bookkeeping: directories already walked, shared data already
@@ -64,12 +71,12 @@ nonisolated final class DirRegistry: @unchecked Sendable {
     private let firmlinkTargets: Set<String>
     private let skipMountedVolumes: Bool
     private let rootPath: String
-    private var claimed: [ShareKey: Int64] = [:]  // bytes charged so far
+    private var claimed: Set<Claim> = []
     private var mounts: [dev_t: Bool] = [:]      // device → walk it?
     private var failures: [String: Int32] = [:]
 
     /// `claimed`: shared data already charged elsewhere (per-folder rescan).
-    init(rootPath: String, claimed: [ShareKey: Int64] = [:]) {
+    init(rootPath: String, claimed: Set<Claim> = []) {
         self.rootPath = rootPath
         self.claimed = claimed
         self.firmlinkTargets = Self.loadFirmlinkTargets()
@@ -86,46 +93,37 @@ nonisolated final class DirRegistry: @unchecked Sendable {
         lock.withLock { failures[path] = error }
     }
 
-    /// Cut entries (of the directory open at `fd`) down to what this scan
-    /// hasn't charged yet, so clones and hardlinks count once.
-    ///
-    /// Equal ids with different sizes need a second look. A clone that gained a
-    /// resource fork keeps its id: that id is charged up to its largest member,
-    /// whatever the walk order. But some system files (MobileAsset) carry ids
-    /// that collide between unrelated files; those don't have the may-share
-    /// flag and are charged in full.
-    func charge(_ entries: inout [Scanner.DirEntry], in fd: Int32) {
+    /// Zero entries whose data this scan already charged: each (clone id,
+    /// size) and each hardlinked file counts once, at its full size, so the
+    /// total doesn't depend on walk order. Size is part of the identity because
+    /// some system files (MobileAsset) carry ids colliding between unrelated
+    /// files. The price: a clone that later gained a resource fork (which keeps
+    /// the id) counts its shared data again.
+    func charge(_ entries: inout [Scanner.DirEntry]) {
         lock.lock(); defer { lock.unlock() }
         for i in entries.indices {
             guard let key = entries[i].shared else { continue }
-            let size = entries[i].size
-            // One hash for the common cases (new id, or same size again).
-            guard let before = claimed.updateValue(size, forKey: key) else { continue }
-            if size < before { claimed[key] = before }
-            // Rare (137 files on a 10M-file disk), so worth a syscall here.
-            if size != before, !Self.mayShareBlocks(fd, entries[i].name) {
-                claimed[key] = before
-                continue
-            }
-            if size > before {
-                entries[i].size = size - before
-            } else {
+            // A hardlink that changed size since it was charged (folder rescan).
+            if key.link != 0, claimed.contains(Self.linkClaim(key)) {
                 entries[i].size = 0
-                entries[i].shared = nil
+            } else if key.clone != 0, !claimed.insert(Claim(dev: key.dev, id: key.clone,
+                                                          size: entries[i].size)).inserted {
+                entries[i].size = 0
+            } else if key.link != 0 {
+                claimed.insert(Self.linkClaim(key))
             }
+            if entries[i].size == 0 { entries[i].shared = nil }
         }
     }
 
-    /// Not requested in the bulk read: it made clone-heavy scans ~40% slower.
-    private static func mayShareBlocks(_ fd: Int32, _ name: String) -> Bool {
-        var al = attrlist()
-        al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        al.forkattr = attrgroup_t(UInt32(ATTR_CMNEXT_EXT_FLAGS))
-        var buf = (length: UInt32(0), low: UInt32(0), high: UInt32(0))
-        let options = UInt32(FSOPT_ATTR_CMN_EXTENDED) | UInt32(FSOPT_NOFOLLOW)
-        guard getattrlistat(fd, name, &al, &buf, MemoryLayout.size(ofValue: buf),
-                            UInt(options)) == 0 else { return true }
-        return buf.low & UInt32(EF_MAY_SHARE_BLOCKS) != 0
+    /// Add what an already charged file holds (per-folder rescan).
+    static func claim(_ key: ShareKey, size: Int64, in claimed: inout Set<Claim>) {
+        if key.clone != 0 { claimed.insert(Claim(dev: key.dev, id: key.clone, size: size)) }
+        if key.link != 0 { claimed.insert(linkClaim(key)) }
+    }
+
+    private static func linkClaim(_ key: ShareKey) -> Claim {
+        Claim(dev: key.dev, id: key.link, size: -1)
     }
 
     /// True if the directory open at `fd` (full path `path`) should be
@@ -266,13 +264,12 @@ nonisolated enum Scanner {
     ///
     /// Sharing: APFS clones report full ALLOCSIZE each but carry the same
     /// CLONEID while their file data is identical; writing to one gives it a new
-    /// id. So each id is charged once through `registry` (see `charge`),
-    /// which also covers hardlinks. CLONE_REFCNT would narrow this to actual
-    /// clones but made clone-heavy scans ~40% slower (CLONEID alone is cheap).
-    /// Limit: a clone modified after copying is charged in full, including
-    /// blocks it still shares (no cheap per-extent API exists). Members of one
-    /// id that each add their own extras are charged only the largest, and
-    /// unrelated files colliding on id *and* size count once.
+    /// id. `registry` charges shared data once (see `DirRegistry.charge`).
+    /// CLONE_REFCNT or EXT_FLAGS would narrow this to real clones but made
+    /// clone-heavy scans ~40% slower (CLONEID alone is cheap). Limits: a clone
+    /// modified after copying is charged in full, including blocks it still
+    /// shares (no cheap per-extent API exists); unrelated files colliding on id
+    /// *and* size count once.
     /// Core bulk read from an already-open directory fd. Does NOT close `fd`.
     static func entries(fd: Int32, path: String, registry: DirRegistry) -> [DirEntry] {
         let start = Date()
@@ -340,10 +337,9 @@ nonisolated enum Scanner {
                 if returned.forkattr & attrgroup_t(UInt32(ATTR_CMNEXT_CLONEID)) != 0 {
                     cloneID = f.loadUnaligned(as: UInt64.self)
                 }
-                // Clone and file ids share a number space, so one set serves both.
                 var shared: ShareKey?
                 if size > 0, cloneID != 0 || links > 1 {
-                    shared = ShareKey(dev: dev, id: cloneID != 0 ? cloneID : fileID)
+                    shared = ShareKey(dev: dev, clone: cloneID, link: links > 1 ? fileID : 0)
                 }
                 // VDIR=2, VLNK=5 (BSD vnode.h object types — stable ABI).
                 if err == 0, !name.isEmpty, name != ".", name != ".." {
@@ -353,7 +349,7 @@ nonisolated enum Scanner {
                 entry += Int(length)
             }
         }
-        registry.charge(&out, in: fd)
+        registry.charge(&out)
         return out
     }
 }

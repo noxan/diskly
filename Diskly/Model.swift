@@ -37,7 +37,7 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     let isDirectory: Bool
     var size: Int64
     var children: [FileNode]
-    /// Identity of the data `size` is charged to (nil for zeroed copies),
+    /// What data `size` is charged for (nil for zeroed copies),
     /// so a folder rescan doesn't charge clones/hardlinks a second time.
     var shareKey: ShareKey?
     unowned let parent: FileNode?
@@ -109,13 +109,13 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
 
     func invalidate() { _sorted = nil; _display = nil }
 
-    /// Bytes charged per shared data in this subtree, outside `skipped`.
-    func claims(excluding skipped: FileNode) -> [ShareKey: Int64] {
-        var claimed: [ShareKey: Int64] = [:]
+    /// Shared data charged anywhere in this subtree, outside `skipped`.
+    func claims(excluding skipped: FileNode) -> Set<Claim> {
+        var claimed: Set<Claim> = []
         var pending = [self]
         while let n = pending.popLast() {
             if n === skipped { continue }
-            if let key = n.shareKey { claimed[key, default: 0] += n.size }
+            if let key = n.shareKey { DirRegistry.claim(key, size: n.size, in: &claimed) }
             pending += n.children
         }
         return claimed
@@ -437,7 +437,7 @@ final class AppModel {
             // Same accounting as the full scan: whatever the rest of the tree
             // already carries is not charged again inside `node`. Walking a
             // big tree takes about a second, hence off the main thread.
-            let claimed = tree?.claims(excluding: node) ?? [:]
+            let claimed = tree?.claims(excluding: node) ?? []
             await MainActor.run { self.isReadingTree = false }
             if Task.isCancelled { return }
             let registry = DirRegistry(rootPath: rootPath, claimed: claimed)
