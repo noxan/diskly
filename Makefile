@@ -51,13 +51,22 @@ $(BENCH_BIN): bench/bench.swift Diskly/Scanner.swift
 
 # --- CLI: size breakdown for agents/shells ---------------------------------
 # `make cli` compiles cli/diskly.swift + Diskly/Scanner.swift into cli/diskly
-# (gitignored). Usage: cli/diskly <path> [--depth N] [--top N] [--json]
+# (gitignored), universal and matching the app's MACOSX_DEPLOYMENT_TARGET.
+# `build` also ships it as Diskly.app/Contents/Helpers/diskly (not MacOS/: it
+# would collide with `Diskly` on case-insensitive filesystems).
+# Usage: cli/diskly <path> [--depth N] [--top N] [--json]
 CLI_BIN = cli/diskly
+CLI_APP = $(APP_BUNDLE)/Contents/Helpers/diskly
 
 cli: $(CLI_BIN)
 
 $(CLI_BIN): cli/diskly.swift Diskly/Scanner.swift
-	swiftc -O cli/diskly.swift Diskly/Scanner.swift -o $(CLI_BIN)
+	for arch in arm64 x86_64; do \
+	  swiftc -O -target $$arch-apple-macos15.0 cli/diskly.swift Diskly/Scanner.swift \
+	    -o $(CLI_BIN)-$$arch || exit 1; \
+	done
+	lipo -create $(CLI_BIN)-arm64 $(CLI_BIN)-x86_64 -output $(CLI_BIN)
+	rm $(CLI_BIN)-arm64 $(CLI_BIN)-x86_64
 
 # --- Internal testing: ad-hoc build zipped for sharing -----------------------
 # Build a Release .app, zip it for sharing. Recipients bypass Gatekeeper with
@@ -86,9 +95,16 @@ clean:
 	-@if [ -d $(BUILD_DIR) ]; then mv $(BUILD_DIR) $(BUILD_DIR).old && (rm -rf $(BUILD_DIR).old &); fi
 	rm -f $(ZIP_SHARE) $(ZIP_DIST) $(BENCH_BIN) $(CLI_BIN)
 
+# Adding the helper breaks xcodebuild's seal, so re-sign ad hoc. Keep only the
+# entitlements: hardened runtime + ad hoc would reject Sparkle.framework.
 build: clean
 	xcodebuild -project $(PROJECT) -target $(TARGET) -configuration Release \
 	  SYMROOT=$(PWD)/$(BUILD_DIR) OBJROOT=$(PWD)/$(BUILD_DIR)/Intermediates build
+	$(MAKE) -B cli
+	mkdir -p "$(APP_BUNDLE)/Contents/Helpers"
+	cp $(CLI_BIN) "$(CLI_APP)"
+	codesign --force --sign - "$(CLI_APP)"
+	codesign --force --sign - --preserve-metadata=entitlements "$(APP_BUNDLE)"
 
 # Sign the built bundle with the Developer ID Application identity.
 # Sparkle's Downloader.xpc is removed first — we hold the network.client
@@ -102,6 +118,8 @@ sign: build
 	fi
 	@echo "Signing with: $(DEVELOPER_ID)"
 	@rm -rf "$(APP_BUNDLE)/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc"
+	codesign --force --options runtime --timestamp \
+	  --sign "$(DEVELOPER_ID)" "$(CLI_APP)"
 	codesign --force --deep --options runtime \
 	  --sign "$(DEVELOPER_ID)" "$(APP_BUNDLE)"
 

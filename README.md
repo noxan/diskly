@@ -64,6 +64,12 @@ history lives in [bench/PERF_LOG.md](bench/PERF_LOG.md).
 
 1. **Download** the latest build from [GitHub releases][releases].
 2. **Unzip** it and **drag Diskly to Applications**.
+3. Optional, for the [`diskly` CLI](#cli): symlink the bundled binary onto your
+   `PATH`. Needs a release newer than v0.11.0; app updates update the CLI too.
+
+   ```sh
+   sudo mkdir -p /usr/local/bin && sudo ln -sf /Applications/Diskly.app/Contents/Helpers/diskly /usr/local/bin/diskly
+   ```
 
 Recent releases are signed and notarized, so macOS won't block them. If you hit an
 older unsigned build that shows "Apple could not verify it is free of malware":
@@ -88,14 +94,16 @@ right-click Diskly in Applications → **Open** → **Open** in the prompt, or g
 ## CLI
 
 A tiny command-line front end to the same scanner, handy for shells and coding
-agents (call it via Bash). Build with `make cli`, then:
+agents (call it via Bash). It ships inside the app: see [Install](#install) to put
+it on your `PATH`. From source, `make cli` builds `cli/diskly`.
 
 ```sh
-cli/diskly <path> [--depth N] [--top N] [--json]   # defaults: depth 1, top 20
+diskly <path> [--depth N] [--top N] [--json]   # defaults: depth 1, top 20
+diskly --help
 ```
 
 ```
-$ cli/diskly ~/.cache --top 3
+$ diskly ~/.cache --top 3
 9.4G  /Users/me/.cache  (292419 items)
 5.0G    ██████████▋           53% /Users/me/.cache/uv/
 1.9G    ████                  20% /Users/me/.cache/whisper/

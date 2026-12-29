@@ -89,14 +89,39 @@ func json(_ n: Node, path: String, depth: Int, topN: Int) -> [String: Any] {
     return d
 }
 
+let usage = "usage: diskly <path> [--depth N] [--top N] [--json]"
+let help = """
+\(usage)
+
+Show what takes up space under <path>: largest items first, by allocated size.
+
+options:
+  --depth N   levels of subfolders to show (default: 1)
+  --top N     largest items to show per folder (default: 20)
+  --json      print JSON instead of a bar chart (default: off)
+  -h, --help  show this help and exit
+
+example:
+  diskly ~/Library --depth 2 --top 10
+"""
+
+func badUsage(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("\(message)\ntry 'diskly --help'\n".utf8))
+    exit(2)
+}
+
 @main
 struct DisklyCLI {
     static func main() async {
         var args = Array(CommandLine.arguments.dropFirst())
+        if args.contains("--help") || args.contains("-h") {
+            print(help)
+            return
+        }
         func opt(_ name: String, _ def: Int) -> Int {
             guard let i = args.firstIndex(of: name) else { return def }
             guard i + 1 < args.count, let v = Int(args[i + 1]), v > 0 else {
-                FileHandle.standardError.write(Data("\(name) needs a positive integer\n".utf8)); exit(2)
+                badUsage("\(name) needs a positive integer")
             }
             args.removeSubrange(i...i + 1)
             return v
@@ -105,7 +130,7 @@ struct DisklyCLI {
         let asJSON = args.contains("--json")
         args.removeAll { $0 == "--json" }
         guard args.count == 1, !args[0].hasPrefix("-") else {
-            FileHandle.standardError.write(Data("usage: diskly <path> [--depth N] [--top N] [--json]\n".utf8)); exit(2)
+            badUsage(usage)
         }
         let path = (args[0] as NSString).standardizingPath
         let rootFD = Scanner.openDir(path)
