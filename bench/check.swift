@@ -135,6 +135,32 @@ model.cleanMarked()
 check(!files.fileExists(atPath: volume.appending(path: "outer").path),
       model.lastError ?? "trash still blocked after the rescan")
 
+// Marks, selection and drill-down made while a folder is being rescanned point
+// at nodes the rescan replaces. They're dropped, for deep items and direct ones.
+try reset(["p/x/y"])
+try write("p/x/y/f", mib: 1)
+try write("p/g", mib: 2)
+let marking = await fullScan()
+// By name from the root each time: holding old nodes here would hide a crash.
+func node(_ names: String...) -> FileNode {
+    names.reduce(model.root!) { dir, name in dir.children.first { $0.name == name }! }
+}
+for names in [["p", "x", "y", "f"], ["p", "g"]] {
+    model.rescan(node("p"))
+    model.drill(into: node("p"))
+    // Drilling deeper keeps the old nodes alive, which would hide the crash.
+    if names.count == 2 { model.drill(into: node("p", "x")) }
+    model.selected = names.count == 2 ? node("p", "g") : node("p", "x", "y", "f")
+    model.toggleMark(model.selected!)
+    await settle()
+    model.cleanMarked()
+    let file = names.joined(separator: "/")
+    check(files.fileExists(atPath: volume.appending(path: file).path), "trashed a stale mark: \(file)")
+    check(model.root!.size == marking, "total after a stale mark: \(file)")
+    check(model.selected == nil && model.current === node("p"), "stale selection or folder: \(file)")
+    model.navigate(to: nil)
+}
+
 // Cloud-only folders we refuse to download are not "unreadable".
 let registry = DirRegistry(rootPath: "/")
 registry.failed("/cloud", EDEADLK)

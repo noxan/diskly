@@ -451,6 +451,14 @@ final class AppModel {
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
+                // Old nodes don't keep their parents alive: drop whatever
+                // still points at them (marks can be made while scanning).
+                self.marked.removeAll()
+                self.selected = nil
+                self.hovered = nil
+                if let i = self.path.firstIndex(where: { $0 === node }) {
+                    self.path.removeSubrange((i + 1)...)
+                }
                 node.children = buffer.drain()
                 node.size = node.children.reduce(0) { $0 + $1.size }
                 var current: FileNode? = node
