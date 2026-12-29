@@ -378,7 +378,7 @@ private struct ScanNotes: View {
     let model: AppModel
 
     var body: some View {
-        let gap = model.current === model.root ? model.notInScan : nil
+        let gap = model.current === model.root && !model.isScanning ? model.notInScan : nil
         let unreadable = model.isScanning ? 0 : model.unreadable.count
         if gap != nil || unreadable > 0 {
             VStack(alignment: .leading, spacing: 8) {
@@ -389,7 +389,7 @@ private struct ScanNotes: View {
                             Spacer()
                             Text(gap.byteString).monospacedDigit()
                         }
-                        Text("Used on this disk, but not found in the files Diskly read.")
+                        Text("Used on this disk, but not found by the last full scan.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -575,7 +575,7 @@ private struct CleanupBar: View {
             Button("Move to Trash") { model.cleanMarked() }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
-                .disabled(model.isReadingTree)
+                .disabled(!model.canTrash)
         }
         .padding(.horizontal, 14)
         .frame(height: 44)

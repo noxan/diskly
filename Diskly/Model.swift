@@ -329,18 +329,18 @@ final class AppModel {
     var scanningNode: FileNode?
     var version = 0                    // bumped on tree mutation to force redraw
     var unreadable: [String: Int32] = [:]  // directory path → errno
-    var usedSpace: Int64?              // set for whole-disk scans only
-    /// A folder rescan is reading the tree off the main thread: don't mutate it.
+    /// Used space the last full scan of a whole disk didn't find. A figure of
+    /// that moment: trashing and folder rescans leave it alone, because used
+    /// space re-read later includes whatever still sits in the Trash.
+    private(set) var notInScan: Int64?
+    /// Nothing may be trashed while a folder rescan reads the tree off the main
+    /// thread, or walks a folder whose ancestors it needs alive.
     private(set) var isReadingTree = false
+    private(set) var isRescanningFolder = false
+    var canTrash: Bool { !isReadingTree && !isRescanningFolder }
     var previewing = false             // Quick Look panel open (tracks `selected`)
 
     var current: FileNode? { path.last ?? root }
-
-    /// Used disk space the finished scan did not account for, if any.
-    var notInScan: Int64? {
-        guard !isScanning, let used = usedSpace, let root, used > root.size else { return nil }
-        return used - root.size
-    }
 
     init() { loadRecents() }
 
@@ -429,10 +429,13 @@ final class AppModel {
         marked.removeAll()
         let progress = ScanProgress()
         let buffer = NodeBuffer()
+        isRescanningFolder = true
         let tree = root
-        let rootPath = root?.url.path ?? node.url.path
+        // Derived from the parent chain: resolve while the ancestors are alive.
+        let nodeURL = node.url
+        let rootPath = root?.url.path ?? nodeURL.path
         isReadingTree = true
-        let nodePath = node.url.path
+        let nodePath = nodeURL.path
         scanTask = Task.detached(priority: .userInitiated) {
             // Same accounting as the full scan: whatever the rest of the tree
             // already carries is not charged again inside `node`. Walking a
@@ -441,7 +444,7 @@ final class AppModel {
             await MainActor.run { self.isReadingTree = false }
             if Task.isCancelled { return }
             let registry = DirRegistry(rootPath: rootPath, claimed: claimed)
-            await Scanner.scanStreaming(node.url, parent: node, progress: progress,
+            await Scanner.scanStreaming(nodeURL, parent: node, progress: progress,
                                         registry: registry) {
                 buffer.append($0)
             }
@@ -460,11 +463,7 @@ final class AppModel {
                 self.unreadable = self.unreadable
                     .filter { $0.key != nodePath && !$0.key.hasPrefix(below) }
                     .merging(registry.unreadable) { _, new in new }
-                // Only refresh: after a cancelled scan the tree is partial and
-                // has no used space to compare against.
-                if self.usedSpace != nil, let url = self.root?.url {
-                    self.usedSpace = DiskVolume.used(at: url)
-                }
+                self.isRescanningFolder = false
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
@@ -492,6 +491,8 @@ final class AppModel {
         marked.removeAll()
         isScanning = false
         scanningNode = nil
+        isRescanningFolder = false
+        notInScan = nil
     }
 
     /// Root we hold a security-scoped access grant on (from the open panel), so
@@ -528,7 +529,8 @@ final class AppModel {
         path = []
         version += 1
         unreadable = [:]
-        usedSpace = nil
+        notInScan = nil
+        isRescanningFolder = false
         let progress = ScanProgress()
         let buffer = NodeBuffer()
         let registry = DirRegistry(rootPath: url.path)
@@ -542,7 +544,9 @@ final class AppModel {
                 guard self.scanGeneration == generation else { return }
                 self.attach(buffer.drain(), to: tree)   // final flush
                 self.unreadable = registry.unreadable
-                self.usedSpace = DiskVolume.used(at: url)
+                if let used = DiskVolume.used(at: url), used > tree.size {
+                    self.notInScan = used - tree.size
+                }
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
@@ -576,6 +580,7 @@ final class AppModel {
         scanTask?.cancel()
         isScanning = false
         scanningNode = nil
+        isRescanningFolder = false
         // Re-grant access to the still-displayed root (the cancelled scan may
         // have swapped the security scope to a different folder).
         accessedURL?.stopAccessingSecurityScopedResource()
@@ -721,7 +726,7 @@ final class AppModel {
     /// Move every marked item to the Trash. Deepest paths first so trashing a
     /// folder never invalidates a child we haven't processed yet.
     func cleanMarked() {
-        guard !isReadingTree else { return }
+        guard canTrash else { return }
         let nodes = marked.values.sorted {
             $0.url.pathComponents.count > $1.url.pathComponents.count
         }
@@ -754,9 +759,6 @@ final class AppModel {
         parent.invalidate()
         var p: FileNode? = parent
         while let n = p { n.size -= node.size; p = n.parent }
-        // Keep "Not in scan" unchanged: the trashed bytes left the tree, not
-        // the disk, and must not show up as a remainder.
-        if usedSpace != nil { usedSpace! -= node.size }
         if selected === node { selected = nil }
     }
 }
