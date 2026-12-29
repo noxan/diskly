@@ -25,7 +25,7 @@ model.scan(dropped: volume)
 model.cancelScan()
 model.rescan(model.root!)
 await settle()
-check(model.usedSpace == nil, "remainder after a cancelled scan")
+check(model.notInScan == nil, "remainder after a cancelled scan")
 
 model.scan(dropped: volume)
 await settle()
@@ -44,34 +44,120 @@ for name in ["a", "b", "a"] {
     check(model.root!.size == total, "total changed by rescanning \(name)")
 }
 
-// Trashing leaves the remainder alone.
+// Trashing leaves the remainder alone, also after rescanning another folder and
+// after the Trash is emptied.
 let before = model.notInScan
 model.toggleMark(child("big"))
 model.cleanMarked()
 check(model.lastError == nil, model.lastError ?? "")
 check(model.root!.size == total - 8 << 20, "size after trashing")
-check(model.notInScan == before, "trashed bytes moved into Not in scan")
+for emptied in [false, true] {
+    if emptied {
+        let trash = volume.appending(path: ".Trashes/\(getuid())")
+        for name in try files.contentsOfDirectory(atPath: trash.path) {
+            try files.removeItem(at: trash.appending(path: name))
+        }
+    }
+    model.rescan(child("a"))
+    await settle()
+    check(model.notInScan == before, "remainder moved by a rescan, Trash emptied: \(emptied)")
+}
+
+// Empty the volume, then fill it for the folder rescan cases.
+func reset(_ dirs: [String]) throws {
+    for name in try files.contentsOfDirectory(atPath: volume.path) where !name.hasPrefix(".") {
+        try files.removeItem(at: volume.appending(path: name))
+    }
+    for dir in dirs {
+        try files.createDirectory(at: volume.appending(path: dir), withIntermediateDirectories: true)
+    }
+}
+func write(_ path: String, mib: Int) throws {
+    try Data(repeating: 7, count: mib << 20).write(to: volume.appending(path: path))
+}
+func fullScan() async -> Int64 {
+    model.scan(dropped: volume)
+    await settle()
+    return model.root!.size
+}
+func rescan(_ name: String) async -> Int64 {
+    model.rescan(child(name))
+    await settle()
+    return model.root!.size
+}
+
+// A hardlinked file that grew is still the same file: rescanning the folder
+// that shows 0 must not charge it again.
+try reset(["a", "b"])
+try write("a/file", mib: 10)
+try files.linkItem(at: volume.appending(path: "a/file"), to: volume.appending(path: "b/link"))
+let linked = await fullScan()
+let zeroed = child("a").size == 0 ? "a" : "b", charged = zeroed == "a" ? "b" : "a"
+let handle = try FileHandle(forWritingTo: volume.appending(path: "a/file"))
+try handle.seekToEnd()
+try handle.write(contentsOf: Data(repeating: 8, count: 2 << 20))
+try handle.close()
+check(await rescan(zeroed) == linked, "grown hardlink charged twice")
+let now = linked + 2 << 20
+_ = await rescan(charged)
+check(await rescan(zeroed) == now, "folder rescans differ from the files")
+check(await fullScan() == now, "full scan of the grown hardlink")
+
+// Clones of different sizes: rescanning either folder matches the full scan.
+try reset(["a", "b"])
+try write("a/file", mib: 10)
+try files.copyItem(at: volume.appending(path: "a/file"), to: volume.appending(path: "b/clone"))
+let fork = [UInt8](repeating: 9, count: 8 << 20)
+check(setxattr(volume.appending(path: "b/clone").path, "com.apple.ResourceFork",
+               fork, fork.count, 0, 0) == 0, "resource fork")
+let grown = await fullScan()
+check(grown >= 28 << 20, "grown clone undercounted")
+for name in ["a", "b", "a"] {
+    check(await rescan(name) == grown, "rescanning \(name) differs from the full scan")
+}
+
+// Trashing a parent of the folder being rescanned, after the read phase.
+try reset(["outer/inner"])
+for i in 0..<20_000 {
+    files.createFile(atPath: volume.appending(path: "outer/inner/\(i)").path, contents: nil)
+}
+_ = await fullScan()
+model.rescan(child("outer").children[0])
+while model.isReadingTree { await Task.yield() }
+check(model.isScanning, "rescan finished before the trash attempt")
+model.toggleMark(child("outer"))
+model.cleanMarked()
+check(files.fileExists(atPath: volume.appending(path: "outer").path), "trashed during folder rescan")
+model.clearMarks()
+await settle()
+model.toggleMark(child("outer"))          // and afterwards it works again
+model.cleanMarked()
+check(!files.fileExists(atPath: volume.appending(path: "outer").path),
+      model.lastError ?? "trash still blocked after the rescan")
 
 // Cloud-only folders we refuse to download are not "unreadable".
 let registry = DirRegistry(rootPath: "/")
 registry.failed("/cloud", EDEADLK)
 check(registry.unreadable.isEmpty, "EDEADLK counted as unreadable")
 
-// Same id, different sizes. "a/shared" is a real clone: the group is charged at
-// its largest size. "b/plain" shares nothing, so its id is a collision and it
-// is charged in full. Neither depends on walk order.
-try Data(repeating: 3, count: 4096).write(to: volume.appending(path: "b/plain"))
-for (name, want) in [("a/shared", Int64(5)), ("b/plain", 9)] {
-    let fd = open(volume.path, O_RDONLY)
-    for sizes: [Int64] in [[4, 5], [5, 4]] {
-        var entries = sizes.map {
-            Scanner.DirEntry(name: name, isDir: false, isLink: false, size: $0,
-                             shared: ShareKey(dev: 1, id: 1))
-        }
-        DirRegistry(rootPath: "/").charge(&entries, in: fd)
-        check(entries.reduce(0) { $0 + $1.size } == want, "\(name) charged in order \(sizes)")
+// Each (clone id, size) and each hardlinked file counts once, in any order:
+// an unrelated file reusing a clone's id is charged in full.
+func charge(_ files: [(size: Int64, link: UInt64)]) -> Int64 {
+    var entries = files.map {
+        Scanner.DirEntry(name: "f", isDir: false, isLink: false, size: $0.size,
+                         shared: ShareKey(dev: 1, clone: 1, link: $0.link))
     }
-    close(fd)
+    DirRegistry(rootPath: "/").charge(&entries)
+    return entries.reduce(0) { $0 + $1.size }
+}
+for sizes: [Int64] in [[4, 10], [10, 4], [4, 4, 10], [10, 4, 4]] {
+    check(charge(sizes.map { ($0, 0) }) == 14, "id reuse in order \(sizes)")
+}
+for sizes: [Int64] in [[4, 6, 4], [6, 4, 4], [4, 4, 6]] {
+    check(charge(sizes.map { ($0, 0) }) == 10, "three files in order \(sizes)")
+}
+for links: [UInt64] in [[2, 0], [0, 2], [2, 2, 0], [0, 2, 2]] {
+    check(charge(links.map { (4, $0) }) == 4, "hardlinked clone in order \(links)")
 }
 
-print("ok: cancelled scan, folder rescan, trash, dataless folder, id reuse")
+print("ok: cancelled scan, folder rescan, trash, hardlinks, clones, id reuse, crash")
