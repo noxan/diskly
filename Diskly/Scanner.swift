@@ -64,12 +64,12 @@ nonisolated final class DirRegistry: @unchecked Sendable {
     private let firmlinkTargets: Set<String>
     private let skipMountedVolumes: Bool
     private let rootPath: String
-    private var claimed: Set<ShareKey> = []
+    private var claimed: [ShareKey: Int64] = [:]  // bytes charged so far
     private var mounts: [dev_t: Bool] = [:]      // device → walk it?
     private var failures: [String: Int32] = [:]
 
     /// `claimed`: shared data already charged elsewhere (per-folder rescan).
-    init(rootPath: String, claimed: Set<ShareKey> = []) {
+    init(rootPath: String, claimed: [ShareKey: Int64] = [:]) {
         self.rootPath = rootPath
         self.claimed = claimed
         self.firmlinkTargets = Self.loadFirmlinkTargets()
@@ -86,16 +86,42 @@ nonisolated final class DirRegistry: @unchecked Sendable {
         lock.withLock { failures[path] = error }
     }
 
-    /// Zero the size of entries whose data was already charged in this scan,
-    /// so clones and hardlinks count once. Which copy is charged depends on
-    /// walk order; the total does not.
-    func charge(_ entries: inout [Scanner.DirEntry]) {
+    /// Cut entries (of the directory open at `fd`) down to what this scan
+    /// hasn't charged yet, so clones and hardlinks count once.
+    ///
+    /// Equal ids with different sizes need a second look. A clone that gained a
+    /// resource fork keeps its id: that id is charged up to its largest member,
+    /// whatever the walk order. But some system files (MobileAsset) carry ids
+    /// that collide between unrelated files; those don't have the may-share
+    /// flag and are charged in full.
+    func charge(_ entries: inout [Scanner.DirEntry], in fd: Int32) {
         lock.lock(); defer { lock.unlock() }
         for i in entries.indices {
-            guard let key = entries[i].shared, !claimed.insert(key).inserted else { continue }
-            entries[i].size = 0
-            entries[i].shared = nil
+            guard let key = entries[i].shared else { continue }
+            let size = entries[i].size
+            guard let before = claimed[key] else { claimed[key] = size; continue }
+            // Rare (137 files on a 10M-file disk), so worth a syscall here.
+            if size != before, !Self.mayShareBlocks(fd, entries[i].name) { continue }
+            if size > before {
+                claimed[key] = size
+                entries[i].size = size - before
+            } else {
+                entries[i].size = 0
+                entries[i].shared = nil
+            }
         }
+    }
+
+    /// Not requested in the bulk read: it made clone-heavy scans ~40% slower.
+    private static func mayShareBlocks(_ fd: Int32, _ name: String) -> Bool {
+        var al = attrlist()
+        al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        al.forkattr = attrgroup_t(UInt32(ATTR_CMNEXT_EXT_FLAGS))
+        var buf = (length: UInt32(0), low: UInt32(0), high: UInt32(0))
+        let options = UInt32(FSOPT_ATTR_CMN_EXTENDED) | UInt32(FSOPT_NOFOLLOW)
+        guard getattrlistat(fd, name, &al, &buf, MemoryLayout.size(ofValue: buf),
+                            UInt(options)) == 0 else { return true }
+        return buf.low & UInt32(EF_MAY_SHARE_BLOCKS) != 0
     }
 
     /// True if the directory open at `fd` (full path `path`) should be
@@ -235,12 +261,14 @@ nonisolated enum Scanner {
     /// them).
     ///
     /// Sharing: APFS clones report full ALLOCSIZE each but carry the same
-    /// CLONEID while their data is identical; writing to one gives it a new id
-    /// (metadata changes don't). So each id is charged once through `registry`,
+    /// CLONEID while their file data is identical; writing to one gives it a new
+    /// id. So each id is charged once through `registry` (see `charge`),
     /// which also covers hardlinks. CLONE_REFCNT would narrow this to actual
     /// clones but made clone-heavy scans ~40% slower (CLONEID alone is cheap).
     /// Limit: a clone modified after copying is charged in full, including
-    /// blocks it still shares (no cheap per-extent API exists).
+    /// blocks it still shares (no cheap per-extent API exists). Members of one
+    /// id that each add their own extras are charged only the largest, and
+    /// unrelated files colliding on id *and* size count once.
     /// Core bulk read from an already-open directory fd. Does NOT close `fd`.
     static func entries(fd: Int32, path: String, registry: DirRegistry) -> [DirEntry] {
         let start = Date()
@@ -321,7 +349,7 @@ nonisolated enum Scanner {
                 entry += Int(length)
             }
         }
-        registry.charge(&out)
+        registry.charge(&out, in: fd)
         return out
     }
 }
