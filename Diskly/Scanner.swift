@@ -99,11 +99,15 @@ nonisolated final class DirRegistry: @unchecked Sendable {
         for i in entries.indices {
             guard let key = entries[i].shared else { continue }
             let size = entries[i].size
-            guard let before = claimed[key] else { claimed[key] = size; continue }
+            // One hash for the common cases (new id, or same size again).
+            guard let before = claimed.updateValue(size, forKey: key) else { continue }
+            if size < before { claimed[key] = before }
             // Rare (137 files on a 10M-file disk), so worth a syscall here.
-            if size != before, !Self.mayShareBlocks(fd, entries[i].name) { continue }
+            if size != before, !Self.mayShareBlocks(fd, entries[i].name) {
+                claimed[key] = before
+                continue
+            }
             if size > before {
-                claimed[key] = size
                 entries[i].size = size - before
             } else {
                 entries[i].size = 0
