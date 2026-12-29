@@ -80,8 +80,9 @@ nonisolated final class DirRegistry: @unchecked Sendable {
     var unreadable: [String: Int32] { lock.withLock { failures } }
 
     func failed(_ path: String, _ error: Int32) {
-        // Deleted or replaced while scanning: nothing was missed.
-        if error == ENOENT || error == ENOTDIR { return }
+        // Deleted or replaced while scanning: nothing was missed. EDEADLK is a
+        // cloud-only folder we refuse to download (see scanSetup): no local data.
+        if error == ENOENT || error == ENOTDIR || error == EDEADLK { return }
         lock.withLock { failures[path] = error }
     }
 
