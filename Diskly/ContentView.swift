@@ -575,6 +575,7 @@ private struct CleanupBar: View {
             Button("Move to Trash") { model.cleanMarked() }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .disabled(model.isReadingTree)
         }
         .padding(.horizontal, 14)
         .frame(height: 44)

@@ -109,6 +109,18 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
 
     func invalidate() { _sorted = nil; _display = nil }
 
+    /// Shared data charged anywhere in this subtree, outside `skipped`.
+    func claims(excluding skipped: FileNode) -> Set<ShareKey> {
+        var claimed: Set<ShareKey> = []
+        var pending = [self]
+        while let n = pending.popLast() {
+            if n === skipped { continue }
+            if let key = n.shareKey { claimed.insert(key) }
+            pending += n.children
+        }
+        return claimed
+    }
+
     /// The synthetic node standing in for the merged small-item tail. It carries
     /// the real children, so it opens like any other folder.
     static func aggregate(of children: [FileNode], parent: FileNode) -> FileNode {
@@ -318,6 +330,8 @@ final class AppModel {
     var version = 0                    // bumped on tree mutation to force redraw
     var unreadable: [String: Int32] = [:]  // directory path → errno
     var usedSpace: Int64?              // set for whole-disk scans only
+    /// A folder rescan is reading the tree off the main thread: don't mutate it.
+    private(set) var isReadingTree = false
     var previewing = false             // Quick Look panel open (tracks `selected`)
 
     var current: FileNode? { path.last ?? root }
@@ -403,7 +417,7 @@ final class AppModel {
     /// Rescan one directory atomically, keeping the old subtree visible until
     /// its replacement is complete.
     func rescan(_ node: FileNode) {
-        guard node.isDirectory, !isScanning else { return }
+        guard node.isDirectory, !isScanning, !isReadingTree else { return }
         scanGeneration += 1
         let generation = scanGeneration
         isScanning = true
@@ -415,18 +429,18 @@ final class AppModel {
         marked.removeAll()
         let progress = ScanProgress()
         let buffer = NodeBuffer()
-        // Same accounting as the full scan: whatever the rest of the tree
-        // already carries is not charged again inside `node`.
-        var claimed: Set<ShareKey> = []
-        var pending = root.map { [$0] } ?? []
-        while let n = pending.popLast() {
-            if n === node { continue }
-            if let key = n.shareKey { claimed.insert(key) }
-            pending += n.children
-        }
-        let registry = DirRegistry(rootPath: root?.url.path ?? node.url.path, claimed: claimed)
+        let tree = root
+        let rootPath = root?.url.path ?? node.url.path
+        isReadingTree = true
         let nodePath = node.url.path
         scanTask = Task.detached(priority: .userInitiated) {
+            // Same accounting as the full scan: whatever the rest of the tree
+            // already carries is not charged again inside `node`. Walking a
+            // big tree takes about a second, hence off the main thread.
+            let claimed = tree?.claims(excluding: node) ?? []
+            await MainActor.run { self.isReadingTree = false }
+            if Task.isCancelled { return }
+            let registry = DirRegistry(rootPath: rootPath, claimed: claimed)
             await Scanner.scanStreaming(node.url, parent: node, progress: progress,
                                         registry: registry) {
                 buffer.append($0)
@@ -707,6 +721,7 @@ final class AppModel {
     /// Move every marked item to the Trash. Deepest paths first so trashing a
     /// folder never invalidates a child we haven't processed yet.
     func cleanMarked() {
+        guard !isReadingTree else { return }
         let nodes = marked.values.sorted {
             $0.url.pathComponents.count > $1.url.pathComponents.count
         }
