@@ -106,3 +106,16 @@ Peak RSS +8 MB on the 1.46M-item tree.
   on the clone-heavy tree. Rejected; same totals without them.
 - `ATTR_CMNEXT_PRIVATESIZE`: not used (very slow, and charging it would
   undercount blocks that only diverged clones share).
+
+### Follow-up: id → charged size (dictionary instead of set)
+
+Interleaved, 15 runs each, against b2a3cfd; load 5–10, so read with care.
+
+| path | items | old wall / CPU min | new wall / CPU min |
+|---|---|---|---|
+| ~/Library | 586k | 3.18s / 5.64s | 2.97s / 5.43s |
+| node_modules-heavy project | 1.03M | 1.45s / 6.89s | 1.58s / 6.16s |
+
+No measurable cost. Equal ids with different sizes (137 on `/`) take one
+`getattrlistat` for `EF_MAY_SHARE_BLOCKS`: system MobileAsset files carry small
+clone ids that collide between unrelated files (400 MB was hidden).
