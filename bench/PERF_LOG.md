@@ -119,3 +119,14 @@ Interleaved, 15 runs each, against b2a3cfd; load 5–10, so read with care.
 No measurable cost. Equal ids with different sizes (137 on `/`) take one
 `getattrlistat` for `EF_MAY_SHARE_BLOCKS`: system MobileAsset files carry small
 clone ids that collide between unrelated files (400 MB was hidden).
+
+### Follow-up: each (clone id, size) once, no flag lookup
+
+Interleaved, 12 runs each, against a88899d; load 4–7. Minimums.
+
+| path | items | old wall / CPU | new wall / CPU |
+|---|---|---|---|
+| node_modules-heavy project | 1.03M | 1.54s / 6.12s | 1.44s / 6.18s |
+| ~/Library | 587k | 2.98s / 4.29s | 3.28s / 4.45s |
+
+Mixed sign, so noise-level. This replaces the `getattrlistat` flag lookup above.
