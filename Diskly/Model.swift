@@ -446,7 +446,11 @@ final class AppModel {
                 self.unreadable = self.unreadable
                     .filter { $0.key != nodePath && !$0.key.hasPrefix(below) }
                     .merging(registry.unreadable) { _, new in new }
-                if let url = self.root?.url { self.usedSpace = DiskVolume.used(at: url) }
+                // Only refresh: after a cancelled scan the tree is partial and
+                // has no used space to compare against.
+                if self.usedSpace != nil, let url = self.root?.url {
+                    self.usedSpace = DiskVolume.used(at: url)
+                }
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
