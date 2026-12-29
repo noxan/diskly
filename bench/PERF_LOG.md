@@ -87,3 +87,22 @@ in the app too. RSS during a large scan: ~390 MB.
 - ScanProgress/itemCount lock traffic (already per-dir).
 - Benchmark variance hunt: same binary swings 4–24s with a stable ~4.1s
   floor and recurring ~7.5s/~12s modes — external contention (mds etc.).
+
+## Shared data counted once (2026-12-29)
+
+Accounting change, not an optimization; recorded for its cost. Interleaved A/B,
+minimums, warm cache. Different machine state from the entries above.
+
+| path | items | old | new | old total | new total |
+|---|---|---|---|---|---|
+| ~/Library (8 runs) | 624k | 3.17s | 2.94s | 68.5 GB | 67.4 GB |
+| clone-heavy dev tree (15 runs) | 1.46M | 2.70s | 2.66s | 20.0 GB | 8.2 GB |
+| `/`, CLI (3 runs) | 10.9M | 44.5s | 43.2s | 437 GB | 337 GB |
+
+Peak RSS +8 MB on the 1.46M-item tree.
+
+- `ATTR_CMNEXT_CLONEID`: cheap. Used for every file.
+- `ATTR_CMNEXT_CLONE_REFCNT` or `EXT_FLAGS`: **~40% more wall, ~60% more CPU**
+  on the clone-heavy tree. Rejected; same totals without them.
+- `ATTR_CMNEXT_PRIVATESIZE`: not used (very slow, and charging it would
+  undercount blocks that only diverged clones share).
