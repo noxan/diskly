@@ -25,7 +25,7 @@ final class Node: @unchecked Sendable {
 func build(fd: Int32, path: String, _ node: Node, _ gate: ScanGate, _ registry: DirRegistry) async {
     node.isDir = true
     var dirs: [(Node, String)] = []
-    for e in Scanner.entries(fd: fd, path: path) {
+    for e in Scanner.entries(fd: fd, path: path, registry: registry) {
         let child = Node(e.name)
         if e.isDir && !e.isLink { dirs.append((child, path == "/" ? "/" + e.name : path + "/" + e.name)) }
         else { child.size = e.size }
@@ -34,7 +34,7 @@ func build(fd: Int32, path: String, _ node: Node, _ gate: ScanGate, _ registry: 
     await withTaskGroup(of: Void.self) { group in
         for (child, childPath) in dirs {
             let work = {
-                let cfd = Scanner.openDir(at: fd, child.name, path: childPath)
+                let cfd = Scanner.openDir(at: fd, child.name, path: childPath, registry: registry)
                 guard cfd >= 0 else { return }
                 defer { close(cfd) }
                 guard registry.shouldWalk(path: childPath, fd: cfd) else { return }
@@ -94,6 +94,8 @@ let help = """
 \(usage)
 
 Show what takes up space under <path>: largest items first, by allocated size.
+Hardlinks and APFS clones count once. JSON "unreadable" is the number of
+folders that could not be read (their contents are missing from the sizes).
 
 options:
   --depth N   levels of subfolders to show (default: 1)
@@ -144,13 +146,17 @@ struct DisklyCLI {
         if registry.shouldWalk(path: path, fd: rootFD) {
             await build(fd: rootFD, path: path, root, gate, registry)
         }
+        let unreadable = registry.unreadable.count
         if asJSON {
+            var object = json(root, path: path, depth: depth, topN: topN)
+            object["unreadable"] = unreadable
             let data = try! JSONSerialization.data(
-                withJSONObject: json(root, path: path, depth: depth, topN: topN),
+                withJSONObject: object,
                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             print(String(decoding: data, as: UTF8.self))
         } else {
-            print("\(human(root.size))  \(path)  (\(root.items) items)")
+            let missed = unreadable > 0 ? ", \(unreadable) unreadable folders not counted" : ""
+            print("\(human(root.size))  \(path)  (\(root.items) items\(missed))")
             printTree(root, path: path, depth: depth, topN: topN, indent: 0)
         }
     }

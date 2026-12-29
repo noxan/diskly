@@ -37,6 +37,9 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     let isDirectory: Bool
     var size: Int64
     var children: [FileNode]
+    /// Identity of the data this file is charged for (nil for zeroed copies),
+    /// so a folder rescan doesn't charge clones/hardlinks a second time.
+    var shareKey: ShareKey?
     unowned let parent: FileNode?
     /// Set only on parentless roots and the synthetic aggregate node. Every
     /// other node derives its URL from the parent chain on demand — eagerly
@@ -172,18 +175,20 @@ extension Scanner {
     // it and freezing the UI. @concurrent pins them to the global executor.
     @concurrent
     static func scanStreaming(_ root: URL, parent: FileNode, progress: ScanProgress,
+                              registry: DirRegistry? = nil,
                               onChild: @escaping @Sendable (FileNode) -> Void) async {
         let gate = ScanGate(limit: ProcessInfo.processInfo.activeProcessorCount)
         let rootPath = root.path
-        let registry = DirRegistry(rootPath: rootPath) // kills mount / firmlink double counts
+        // Kills mount / firmlink / clone / hardlink double counts.
+        let registry = registry ?? DirRegistry(rootPath: rootPath)
         let childPath: (String) -> String = { rootPath == "/" ? "/" + $0 : rootPath + "/" + $0 }
-        let rootFD = openDir(rootPath)
+        let rootFD = openDir(rootPath, registry: registry)
         guard rootFD >= 0 else { return }
         defer { close(rootFD) }             // group is awaited below, so fd outlives all openats
         // Register the root too. Without this, a mount/bind that leads back to
         // it can make the scanner walk the entire root a second time.
         guard registry.shouldWalk(path: rootPath, fd: rootFD) else { return }
-        let contents = entries(fd: rootFD, path: rootPath)
+        let contents = entries(fd: rootFD, path: rootPath, registry: registry)
         progress.add(contents.count, bytes: contents.reduce(Int64(0)) { $0 + $1.size })
         await withTaskGroup(of: Void.self) { group in
             for e in contents {
@@ -217,6 +222,7 @@ extension Scanner {
                     if !Task.isCancelled { onChild(child) }
                 } else {
                     child.size = e.size
+                    child.shareKey = e.shared
                     onChild(child)
                 }
             }
@@ -234,7 +240,7 @@ extension Scanner {
                               gate: ScanGate, progress: ScanProgress,
                               registry: DirRegistry) async {
         if Task.isCancelled { return }       // bail fast when the scan is cancelled
-        let fd = openDir(at: parentFD, name, path: path)
+        let fd = openDir(at: parentFD, name, path: path, registry: registry)
         guard fd >= 0 else { return }
         defer { close(fd) }
         // Skip a physical directory we've already walked. Firmlinks expose the
@@ -244,7 +250,7 @@ extension Scanner {
         // so its size stays 0. `path` is threaded down as a plain string —
         // deriving it from node.url would rebuild the URL chain per directory.
         guard registry.shouldWalk(path: path, fd: fd) else { return }
-        let contents = entries(fd: fd, path: path)
+        let contents = entries(fd: fd, path: path, registry: registry)
         progress.add(contents.count, bytes: contents.reduce(Int64(0)) { $0 + $1.size })
 
         var kids: [FileNode] = []
@@ -260,6 +266,7 @@ extension Scanner {
             } else {
                 let child = FileNode(name: e.name, isDirectory: e.isDir, parent: node)
                 child.size = e.size
+                child.shareKey = e.shared
                 kids.append(child)
             }
         }
@@ -309,9 +316,17 @@ final class AppModel {
     var scannedBytes: Int64 = 0        // live bytes seen during a scan
     var scanningNode: FileNode?
     var version = 0                    // bumped on tree mutation to force redraw
+    var unreadable: [String: Int32] = [:]  // directory path → errno
+    var usedSpace: Int64?              // set for whole-disk scans only
     var previewing = false             // Quick Look panel open (tracks `selected`)
 
     var current: FileNode? { path.last ?? root }
+
+    /// Used disk space the finished scan did not account for, if any.
+    var notInScan: Int64? {
+        guard !isScanning, let used = usedSpace, let root, used > root.size else { return nil }
+        return used - root.size
+    }
 
     init() { loadRecents() }
 
@@ -400,8 +415,20 @@ final class AppModel {
         marked.removeAll()
         let progress = ScanProgress()
         let buffer = NodeBuffer()
+        // Same accounting as the full scan: whatever the rest of the tree
+        // already carries is not charged again inside `node`.
+        var claimed: Set<ShareKey> = []
+        var pending = root.map { [$0] } ?? []
+        while let n = pending.popLast() {
+            if n === node { continue }
+            if let key = n.shareKey { claimed.insert(key) }
+            pending += n.children
+        }
+        let registry = DirRegistry(rootPath: root?.url.path ?? node.url.path, claimed: claimed)
+        let nodePath = node.url.path
         scanTask = Task.detached(priority: .userInitiated) {
-            await Scanner.scanStreaming(node.url, parent: node, progress: progress) {
+            await Scanner.scanStreaming(node.url, parent: node, progress: progress,
+                                        registry: registry) {
                 buffer.append($0)
             }
             if Task.isCancelled { return }
@@ -415,6 +442,11 @@ final class AppModel {
                     item.invalidate()
                     current = item.parent
                 }
+                let below = nodePath == "/" ? "/" : nodePath + "/"
+                self.unreadable = self.unreadable
+                    .filter { $0.key != nodePath && !$0.key.hasPrefix(below) }
+                    .merging(registry.unreadable) { _, new in new }
+                if let url = self.root?.url { self.usedSpace = DiskVolume.used(at: url) }
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
@@ -477,16 +509,22 @@ final class AppModel {
         scanningNode = tree
         path = []
         version += 1
+        unreadable = [:]
+        usedSpace = nil
         let progress = ScanProgress()
         let buffer = NodeBuffer()
+        let registry = DirRegistry(rootPath: url.path)
         scanTask = Task.detached(priority: .userInitiated) {
-            await Scanner.scanStreaming(url, parent: tree, progress: progress) {
+            await Scanner.scanStreaming(url, parent: tree, progress: progress,
+                                        registry: registry) {
                 buffer.append($0)
             }
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
                 self.attach(buffer.drain(), to: tree)   // final flush
+                self.unreadable = registry.unreadable
+                self.usedSpace = DiskVolume.used(at: url)
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
@@ -740,8 +778,7 @@ struct DiskVolume: Identifiable {
 
     static var all: [DiskVolume] {
         let keys: Set<URLResourceKey> = [
-            .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeNameKey,
             .volumeIsBrowsableKey, .volumeIsLocalKey,
         ]
         let urls = FileManager.default.mountedVolumeURLs(
@@ -750,12 +787,27 @@ struct DiskVolume: Identifiable {
         return urls.compactMap { url in
             guard let v = try? url.resourceValues(forKeys: keys),
                   v.volumeIsBrowsable == true, v.volumeIsLocal == true,
-                  let total = v.volumeTotalCapacity, total > 0 else { return nil }
-            let avail = v.volumeAvailableCapacityForImportantUsage
-                ?? Int64(v.volumeAvailableCapacity ?? 0)
+                  let (total, used) = space(at: url) else { return nil }
             return DiskVolume(url: url, name: v.volumeName ?? url.lastPathComponent,
-                              total: Int64(total), used: Int64(total) - avail)
+                              total: total, used: used)
         }
+    }
+
+    /// Used bytes if `url` is a whole disk ("/" or a volume under /Volumes).
+    static func used(at url: URL) -> Int64? {
+        let isVolume = (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true
+        guard url.path == "/" || (url.path.hasPrefix("/Volumes/") && isVolume) else { return nil }
+        return space(at: url)?.used
+    }
+
+    /// Capacity and bytes physically in use (for APFS: the whole container).
+    /// Purgeable data counts as used, so it matches what a scan can find.
+    private static func space(at url: URL) -> (total: Int64, used: Int64)? {
+        let v = try? URL(fileURLWithPath: url.path)    // fresh URL: values are cached
+            .resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+        guard let total = v?.volumeTotalCapacity, total > 0,
+              let free = v?.volumeAvailableCapacity else { return nil }
+        return (Int64(total), Int64(total - free))
     }
 }
 
