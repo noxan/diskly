@@ -735,6 +735,9 @@ final class AppModel {
         parent.invalidate()
         var p: FileNode? = parent
         while let n = p { n.size -= node.size; p = n.parent }
+        // Keep "Not in scan" unchanged: the trashed bytes left the tree, not
+        // the disk, and must not show up as a remainder.
+        if usedSpace != nil { usedSpace! -= node.size }
         if selected === node { selected = nil }
     }
 }
