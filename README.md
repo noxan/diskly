@@ -121,5 +121,6 @@ make share     # build a zip to share with others
 make dist      # signed + notarized release (needs config.mk)
 ```
 
-Requires macOS 26+ and Xcode 26+. The app is sandboxed and only accesses folders
-you explicitly choose.
+Requires macOS 26+ and Xcode 26+. The app is not sandboxed. Releases are signed,
+notarized and use the hardened runtime; macOS still asks before access to
+protected folders such as Desktop and Documents.

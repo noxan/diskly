@@ -2,7 +2,7 @@
 //  UpdaterController.swift
 //  Diskly
 //
-//  Sparkle auto-update wiring (sandboxed-app configuration).
+//  Sparkle auto-update wiring.
 //
 
 import Combine
