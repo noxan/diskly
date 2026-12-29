@@ -12,6 +12,7 @@
 - disk rows on the welcome screen count purgeable space as used, matching what scans are compared against
 
 ### Fixed
+- crashes and wrong totals when trashing items during or right after a folder rescan
 - APFS clones (e.g. bun's `node_modules`) and hardlinks count once instead of once per copy
 - network mounts, grafted system images and, on `/` scans, other mounted disk images no longer inflate totals
 
