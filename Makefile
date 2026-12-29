@@ -95,8 +95,8 @@ clean:
 	-@if [ -d $(BUILD_DIR) ]; then mv $(BUILD_DIR) $(BUILD_DIR).old && (rm -rf $(BUILD_DIR).old &); fi
 	rm -f $(ZIP_SHARE) $(ZIP_DIST) $(BENCH_BIN) $(CLI_BIN)
 
-# Adding the helper breaks xcodebuild's seal, so re-sign ad hoc. Keep only the
-# entitlements: hardened runtime + ad hoc would reject Sparkle.framework.
+# Adding the helper breaks xcodebuild's seal, so re-sign ad hoc, without hardened
+# runtime: combined with ad hoc it would reject Sparkle.framework.
 build: clean
 	xcodebuild -project $(PROJECT) -target $(TARGET) -configuration Release \
 	  SYMROOT=$(PWD)/$(BUILD_DIR) OBJROOT=$(PWD)/$(BUILD_DIR)/Intermediates build
@@ -104,12 +104,11 @@ build: clean
 	mkdir -p "$(APP_BUNDLE)/Contents/Helpers"
 	cp $(CLI_BIN) "$(CLI_APP)"
 	codesign --force --sign - "$(CLI_APP)"
-	codesign --force --sign - --preserve-metadata=entitlements "$(APP_BUNDLE)"
+	codesign --force --sign - "$(APP_BUNDLE)"
 
 # Sign the built bundle with the Developer ID Application identity.
-# Sparkle's Downloader.xpc is removed first — we hold the network.client
-# entitlement, so the service is never launched and --deep re-signing it
-# (which would strip its entitlements) is a non-issue. Trims the bundle too.
+# Sparkle's Downloader.xpc is removed first — only sandboxed apps use the
+# service, so it's unused here. Trims the bundle too.
 sign: build
 	@if [ -z "$(DEVELOPER_ID)" ]; then \
 	  echo "Set DEVELOPER_ID before running 'make dist'." >&2; \
