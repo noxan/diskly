@@ -280,7 +280,7 @@ extension Scanner {
         let gate: ScanGate
         let progress: ScanProgress
         let registry: DirRegistry
-        let buffer: NodeBuffer
+        let buffer: NodeBuffer?     // nil: only the counter is wanted
         let liveLevels: Int
     }
 
@@ -295,7 +295,7 @@ extension Scanner {
     // it and freezing the UI. @concurrent pins them to the global executor.
     @concurrent
     static func scanStreaming(_ root: URL, parent: FileNode, progress: ScanProgress,
-                              registry: DirRegistry? = nil, buffer: NodeBuffer,
+                              registry: DirRegistry? = nil, buffer: NodeBuffer? = nil,
                               liveLevels: Int = liveLevels) async {
         // Kills mount / firmlink / clone / hardlink double counts.
         let context = Context(
@@ -320,7 +320,7 @@ extension Scanner {
         let live = level <= context.liveLevels
         var kids: [FileNode] = []
         // A live folder is reported however it ends, unless it is cut short.
-        defer { if live, !Task.isCancelled { context.buffer.finished(node, kids) } }
+        defer { if live, !Task.isCancelled { context.buffer?.finished(node, kids) } }
         let start = Date()
         defer { if level == 1 { reportSlow("top-level folder", path: path, since: start) } }
         let fd = openDir(at: parentFD, name, path: path, registry: context.registry)
@@ -336,7 +336,7 @@ extension Scanner {
         let contents = entries(fd: fd, path: path, registry: context.registry)
         let bytes = contents.reduce(Int64(0)) { $0 + $1.size }
         context.progress.add(contents.count, bytes: bytes)
-        if !live { context.buffer.credit(owner, bytes: bytes) }
+        if !live { context.buffer?.credit(owner, bytes: bytes) }
 
         kids.reserveCapacity(contents.count)
 
@@ -356,7 +356,7 @@ extension Scanner {
             }
         }
         if live {
-            context.buffer.found(node, level < context.liveLevels ? kids + dirs.map(\.node) : kids)
+            context.buffer?.found(node, level < context.liveLevels ? kids + dirs.map(\.node) : kids)
         }
         let below = live ? node : owner
         let prefix = path == "/" ? "/" : path + "/"

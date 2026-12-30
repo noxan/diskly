@@ -568,7 +568,7 @@ private extension Scanner {
         let root = FileNode(name: url.lastPathComponent, isDirectory: true,
                             parent: nil, fixedURL: url)
         let progress = ScanProgress()
-        await scanStreaming(url, parent: root, progress: progress) { _ in }
+        await scanStreaming(url, parent: root, progress: progress)
         return progress.bytes
     }
 }
