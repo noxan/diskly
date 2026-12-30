@@ -253,6 +253,7 @@ private struct ScanView: View {
     let mode: ViewMode
 
     var body: some View {
+        let _ = model.version       // the first items replace "Scanning…"
         // Stacked, not inset: lists would otherwise scroll under the bars.
         VStack(spacing: 0) {
             Group {
