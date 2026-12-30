@@ -52,6 +52,8 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     // Set on the synthetic "Other" node that merges the small-item tail.
     var isAggregate = false
     var aggregatedCount = 0
+    /// Holds data that is charged elsewhere. Folders: somewhere below.
+    var isShared = false
 
     var id: ObjectIdentifier { ObjectIdentifier(self) }
 
@@ -109,6 +111,72 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
 
     func invalidate() { _sorted = nil; _display = nil }
 
+    /// Every row worth listing: sized children, then those that are empty only
+    /// because their data is counted elsewhere.
+    var listedChildren: [FileNode] {
+        let shared = children.filter { $0.size == 0 && $0.isShared }
+        return shared.isEmpty ? sortedChildren
+            : sortedChildren + shared.sorted { $0.name < $1.name }
+    }
+
+    /// Recompute `size` and the shared flag from the children.
+    func total() {
+        size = children.reduce(0) { $0 + $1.size }
+        isShared = children.contains { $0.isShared }
+        invalidate()
+    }
+
+    /// True if this node or a folder above it is in `ids`.
+    func isWithin(_ ids: Set<ObjectIdentifier>) -> Bool {
+        var n: FileNode? = self
+        while let c = n {
+            if ids.contains(c.id) { return true }
+            n = c.parent
+        }
+        return false
+    }
+
+    /// The entry of `shown` that represents `node`: itself, the nearest folder
+    /// above it, or the "Other" holding one of those.
+    static func standIn(for node: FileNode?, among shown: [FileNode]) -> FileNode? {
+        guard let node else { return nil }
+        let direct = Dictionary(shown.map { ($0.id, $0) }) { a, _ in a }
+        let others = shown.filter(\.isAggregate)
+        var n: FileNode? = node
+        while let c = n {
+            if let hit = direct[c.id] { return hit }
+            if let other = others.first(where: { $0.children.contains(c) }) { return other }
+            n = c.parent
+        }
+        return nil
+    }
+
+    /// The largest files below this folder. Runs off the main thread: reads only
+    /// `children`, `size` and `isDirectory`, never the cached child lists.
+    /// Stops early (with a partial result) when the task is cancelled.
+    func largestFiles(limit: Int) -> [FileNode] {
+        var top: [FileNode] = []                  // largest first
+        var pending = [self]
+        while let folder = pending.popLast() {
+            if Task.isCancelled { break }
+            // Nothing inside a folder can be larger than the folder.
+            if top.count == limit, folder.size <= top[limit - 1].size { continue }
+            for child in folder.children {
+                if child.isDirectory { pending.append(child); continue }
+                guard child.size > 0,
+                      top.count < limit || child.size > top[limit - 1].size else { continue }
+                var low = 0, high = top.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    if top[mid].size >= child.size { low = mid + 1 } else { high = mid }
+                }
+                top.insert(child, at: low)
+                if top.count > limit { top.removeLast() }
+            }
+        }
+        return top
+    }
+
     /// Shared data charged anywhere in this subtree, outside `skipped`.
     func claims(excluding skipped: FileNode) -> Set<Claim> {
         var claimed: Set<Claim> = []
@@ -129,6 +197,7 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
                          size: total, children: children, parent: parent,
                          fixedURL: parent.url.appendingPathComponent(".__diskly_other__"))
         n.isAggregate = true
+        n.isShared = children.contains { $0.isShared }
         n.aggregatedCount = children.count
         return n
     }
@@ -235,6 +304,7 @@ extension Scanner {
                 } else {
                     child.size = e.size
                     child.shareKey = e.shared
+                    child.isShared = e.isShared
                     onChild(child)
                 }
             }
@@ -279,6 +349,7 @@ extension Scanner {
                 let child = FileNode(name: e.name, isDirectory: e.isDir, parent: node)
                 child.size = e.size
                 child.shareKey = e.shared
+                child.isShared = e.isShared
                 kids.append(child)
             }
         }
@@ -311,7 +382,7 @@ extension Scanner {
             }
         }
         node.children = kids
-        node.size = kids.reduce(0) { $0 + $1.size }
+        node.total()
     }
 }
 
@@ -459,13 +530,14 @@ final class AppModel {
                 if let i = self.path.firstIndex(where: { $0 === node }) {
                     self.path.removeSubrange((i + 1)...)
                 }
-                node.children = buffer.drain()
-                node.size = node.children.reduce(0) { $0 + $1.size }
-                var current: FileNode? = node
-                while let item = current {
-                    if item !== node { item.size = item.children.reduce(0) { $0 + $1.size } }
-                    item.invalidate()
-                    current = item.parent
+                self.mutateTree {
+                    node.children = buffer.drain()
+                    var current: FileNode? = node
+                    while let item = current {
+                        item.total()
+                        current = item.parent
+                    }
+                    self.refreshAggregates()
                 }
                 let below = nodePath == "/" ? "/" : nodePath + "/"
                 self.unreadable = self.unreadable
@@ -578,6 +650,7 @@ final class AppModel {
         guard !children.isEmpty else { return }
         root.children.append(contentsOf: children)
         root.size += children.reduce(0) { $0 + $1.size }
+        if children.contains(where: \.isShared) { root.isShared = true }
         root.invalidate()
         version += 1
     }
@@ -667,10 +740,63 @@ final class AppModel {
         scan(url)
     }
 
+    /// Open `node`, which may be several folders below the current one.
     func drill(into node: FileNode) {
-        guard node.isDirectory, !node.children.isEmpty else { return }
-        path.append(node)
+        guard node.isDirectory, !node.children.isEmpty, node !== current else { return }
+        // An "Other" folder's items hang off the real folder above it.
+        let base = current.flatMap { $0.isAggregate ? $0.parent : $0 }
+        var chain: [FileNode] = []
+        var n: FileNode? = node
+        while let c = n, c !== base { chain.append(c); n = c.parent }
+        if n == nil { path = []; chain.removeLast() }   // not below: from the root
+        path += chain.reversed()
         selected = nil
+        hovered = nil
+    }
+
+    /// Up one folder, never past the scan root. Selects the folder just left.
+    func goUp() {
+        guard let left = path.popLast() else { return }
+        selected = left
+        hovered = nil
+    }
+
+    /// Make `node`'s real parent the current folder and select it.
+    func showInEnclosingFolder(_ node: FileNode) {
+        var chain: [FileNode] = []
+        var n = node.parent
+        while let c = n, c.parent != nil { chain.append(c); n = c.parent }
+        path = chain.reversed()
+        selected = node
+        hovered = nil
+    }
+
+    // MARK: Largest files
+
+    /// Held while the tree is read off the main thread, and to mutate it.
+    private let treeLock = NSLock()
+    private var largestTask: Task<[FileNode], Never>?
+
+    /// Every change to an already scanned tree goes through here: it stops the
+    /// reader and waits for it to let go (it checks once per folder).
+    private func mutateTree(_ change: () -> Void) {
+        largestTask?.cancel()
+        treeLock.withLock(change)
+    }
+
+    /// Nil while scanning, or if a newer request or a tree change overtook it.
+    func largestFiles(below folder: FileNode) async -> [FileNode]? {
+        guard !isScanning else { return nil }
+        largestTask?.cancel()
+        let lock = treeLock
+        let task = Task.detached(priority: .userInitiated) {
+            // Cancellation is checked under the lock, so a reader that lost the
+            // race to a mutation reads nothing.
+            lock.withLock { folder.largestFiles(limit: 100) }
+        }
+        largestTask = task
+        let files = await task.value
+        return task.isCancelled ? nil : files
     }
 
     /// Pop the navigation stack back to `node` (a breadcrumb), or to root if nil.
@@ -724,12 +850,20 @@ final class AppModel {
         guard node.parent != nil, !node.isAggregate else { return }
         if marked[node.id] != nil { marked[node.id] = nil }
         else { marked[node.id] = node }
-        version += 1
     }
 
-    func clearMarks() { marked.removeAll(); version += 1 }
+    func clearMarks() { marked.removeAll() }
 
-    var markedTotal: Int64 { marked.values.reduce(0) { $0 + $1.size } }
+    /// Marked, or inside a marked folder.
+    func isDoomed(_ node: FileNode) -> Bool { node.isWithin(Set(marked.keys)) }
+
+    /// An item inside a marked folder is already counted with that folder.
+    var markedTotal: Int64 {
+        let ids = Set(marked.keys)
+        return marked.values.reduce(0) {
+            $0 + ($1.parent?.isWithin(ids) == true ? 0 : $1.size)
+        }
+    }
 
     /// Move every marked item to the Trash. Deepest paths first so trashing a
     /// folder never invalidates a child we haven't processed yet.
@@ -753,7 +887,6 @@ final class AppModel {
         ReclaimedLog.shared.record(freed, origin: .scan,
                                    source: root?.name ?? "Scanned folder")
         marked.removeAll()
-        if selected != nil && selected?.parent == nil { /* keep */ }
         lastError = failures.isEmpty ? nil
             : "Couldn't trash \(failures.count) item(s):\n" + failures.joined(separator: "\n")
         version += 1
@@ -763,11 +896,33 @@ final class AppModel {
     private func remove(_ node: FileNode) {
         guard let parent = node.parent,
               let idx = parent.children.firstIndex(where: { $0 === node }) else { return }
-        parent.children.remove(at: idx)
-        parent.invalidate()
-        var p: FileNode? = parent
-        while let n = p { n.size -= node.size; p = n.parent }
-        if selected === node { selected = nil }
+        // Leave the folders that go with it.
+        if let i = path.firstIndex(where: { $0.isWithin([node.id]) }) {
+            path.removeSubrange(i...)
+        }
+        if selected?.isWithin([node.id]) == true { selected = nil }
+        if hovered?.isWithin([node.id]) == true { hovered = nil }
+        mutateTree {
+            parent.children.remove(at: idx)
+            var p: FileNode? = parent
+            while let n = p {
+                n.size -= node.size
+                n.isShared = n.children.contains { $0.isShared }
+                n.invalidate()
+                p = n.parent
+            }
+            refreshAggregates()
+        }
+    }
+
+    /// Open "Other" folders hold their own list of children: keep it current.
+    private func refreshAggregates() {
+        for other in path where other.isAggregate {
+            let present = Set(other.parent?.children.map(\.id) ?? [])
+            other.children.removeAll { !present.contains($0.id) }
+            other.aggregatedCount = other.children.count
+            other.total()
+        }
     }
 }
 
