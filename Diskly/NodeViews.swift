@@ -154,7 +154,7 @@ extension View {
             else if let node = highlighted() { model.startPreview(node) }
             return .handled
         }
-        .onKeyPress(.delete, action: mark)
-        .onKeyPress(.deleteForward, action: mark)
+        // The Delete key sends DEL, which `.delete` (backspace) does not match.
+        .onKeyPress(keys: [.delete, .deleteForward, "\u{7F}"]) { _ in mark() }
     }
 }
