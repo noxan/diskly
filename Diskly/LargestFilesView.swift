@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 struct LargestFilesView: View {
     let model: AppModel
 
-    @AppStorage(ViewMode.key) private var mode = ViewMode.largest
+    @AppStorage(ViewMode.key) private var mode = ViewMode.sunburst
     @State private var result: Result?
     @FocusState private var focused: Bool
 

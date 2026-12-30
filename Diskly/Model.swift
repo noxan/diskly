@@ -139,16 +139,20 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     /// The entry of `shown` that represents `node`: itself, the nearest folder
     /// above it, or the "Other" holding one of those.
     static func standIn(for node: FileNode?, among shown: [FileNode]) -> FileNode? {
-        guard let node else { return nil }
-        let direct = Dictionary(shown.map { ($0.id, $0) }) { a, _ in a }
-        let others = shown.filter(\.isAggregate)
-        var n: FileNode? = node
-        while let c = n {
-            if let hit = direct[c.id] { return hit }
-            if let other = others.first(where: { $0.children.contains(c) }) { return other }
-            n = c.parent
+        // How far up from `node` each folder is, then one pass over `shown`:
+        // lists can be 100k long and ask on every redraw.
+        var height: [ObjectIdentifier: Int] = [:]
+        var n = node
+        while let c = n { height[c.id] = height.count; n = c.parent }
+        var best: (node: FileNode, height: Int)?
+        for entry in shown where !height.isEmpty {
+            let h = entry.isAggregate
+                ? entry.children.lazy.compactMap { height[$0.id] }.first
+                : height[entry.id]
+            if let h, h < best?.height ?? .max { best = (entry, h) }
+            if h == 0 { break }
         }
-        return nil
+        return best?.node
     }
 
     /// The largest files below this folder. Runs off the main thread: reads only
@@ -393,7 +397,7 @@ final class AppModel {
     var root: FileNode?
     var path: [FileNode] = []          // navigation stack; last == folder on screen
     var selected: FileNode?
-    var hovered: FileNode?             // shared hover (sidebar ↔ treemap)
+    var hovered: FileNode?             // under the pointer (sunburst, map)
     var isScanning = false
     var scannedCount = 0               // live item count during a scan
     var scannedBytes: Int64 = 0        // live bytes seen during a scan

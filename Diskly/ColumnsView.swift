@@ -45,7 +45,7 @@ struct ColumnsView: View {
         let rows = folder.listedChildren
         func row(_ ids: Set<FileNode.ID>) -> FileNode? { rows.first { ids.contains($0.id) } }
         /// Selecting in a column makes its folder the current one.
-        func select(_ node: FileNode?) {
+        func select(_ node: FileNode) {
             model.path = Array(columns[0...i].dropFirst())
             model.selected = node
             model.hovered = nil
@@ -58,7 +58,9 @@ struct ColumnsView: View {
         }
         return List(selection: Binding(
             get: { highlighted?.id },
-            set: { id in select(rows.first { $0.id == id }) }
+            // A list also reports "nothing" when its selected row goes away:
+            // that must not navigate.
+            set: { id in if let node = rows.first(where: { $0.id == id }) { select(node) } }
         )) {
             ForEach(rows) { node in
                 NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory) {
