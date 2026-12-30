@@ -1,32 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct CleanupPreview: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: "broom.fill")
-                    .font(.title2)
-                    .foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("NEW").font(.caption2.bold()).foregroundStyle(.tint)
-                    Text("Clean app caches").fontWeight(.medium)
-                    Text("See what can be safely reclaimed")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
-            .shadow(radius: 8, y: 3)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 struct CleanupView: View {
     let model: AppModel
     @State private var isCleaning = false
