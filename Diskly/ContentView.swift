@@ -50,8 +50,7 @@ struct ContentView: View {
 
     private var subtitle: String {
         guard let current = model.current else { return "" }
-        return model.scanningNode === current
-            ? model.scannedBytes.byteStringFixed : current.size.byteString
+        return model.sizeText(current)
     }
 }
 
@@ -254,17 +253,22 @@ private struct ScanView: View {
     let mode: ViewMode
 
     var body: some View {
+        let _ = model.version       // the first items replace "Scanning…"
         // Stacked, not inset: lists would otherwise scroll under the bars.
         VStack(spacing: 0) {
             Group {
-                if let current = model.current, current.children.isEmpty {
+                // A disk has its reserved space to show from the first frame.
+                if let current = model.current, current.children.isEmpty,
+                   model.reserved(for: current).isEmpty {
                     if model.isScanning {
                         ProgressView("Scanning…")
                     } else {
                         ContentUnavailableView("Empty folder", systemImage: "tray")
                     }
                 } else {
+                    // Nothing animates while the numbers move under it.
                     content.id(model.treeID)
+                        .transaction { if model.isScanning { $0.animation = nil } }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -294,6 +298,7 @@ private struct CleanupBar: View {
     @Bindable var model: AppModel
 
     var body: some View {
+        let _ = model.version       // marked folders grow during a scan
         HStack(spacing: 12) {
             Image(systemName: "trash.circle.fill")
                 .foregroundStyle(.red)
@@ -309,6 +314,8 @@ private struct CleanupBar: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(!model.canTrash)
+                .help(model.isScanning
+                      ? "Wait for the scan to finish: a half-scanned folder must not be trashed" : "")
         }
         .padding(.horizontal, 14)
         .frame(height: 44)

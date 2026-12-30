@@ -47,6 +47,7 @@ struct PreviewPanel: View {
     let node: FileNode
 
     var body: some View {
+        let _ = model.version       // the folder may still be growing
         VStack(spacing: 0) {
             header
             QuickLookView(url: node.url)

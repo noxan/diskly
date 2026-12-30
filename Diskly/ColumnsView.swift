@@ -16,9 +16,9 @@ struct ColumnsView: View {
         // An "Other" folder has no column: the one before it lists everything.
         let folders = model.breadcrumbs.filter { !$0.isAggregate }
         let selected = folders.last.flatMap {
-            FileNode.standIn(for: model.selected, among: $0.listedChildren)
+            FileNode.standIn(for: model.selected, among: model.listed($0))
         }
-        let preview = selected.flatMap { $0.isDirectory && !$0.listedChildren.isEmpty ? $0 : nil }
+        let preview = selected.flatMap { $0.isDirectory && !model.listed($0).isEmpty ? $0 : nil }
         let columns = folders + [preview].compactMap { $0 }
 
         ScrollViewReader { proxy in
@@ -42,7 +42,7 @@ struct ColumnsView: View {
 
     private func column(_ folder: FileNode, at i: Int, in columns: [FileNode],
                         highlighted: FileNode?) -> some View {
-        let rows = folder.listedChildren
+        let rows = model.listed(folder)
         func row(_ ids: Set<FileNode.ID>) -> FileNode? { rows.first { ids.contains($0.id) } }
         /// Selecting in a column makes its folder the current one.
         func select(_ node: FileNode) {
@@ -53,7 +53,7 @@ struct ColumnsView: View {
         func enter() {
             guard let highlighted, highlighted.canOpen else { return }
             model.drill(into: highlighted)
-            model.selected = highlighted.listedChildren.first
+            model.selected = model.listed(highlighted).first
             Task { focused = highlighted.id }
         }
         return List(selection: Binding(
@@ -63,7 +63,8 @@ struct ColumnsView: View {
             set: { id in if let node = rows.first(where: { $0.id == id }) { select(node) } }
         )) {
             ForEach(rows) { node in
-                NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory) {
+                NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory,
+                        busy: model.isLive && model.unfinished.contains(node.id)) {
                     Image(systemName: node.isDirectory ? "folder.fill" : "doc")
                         .rowTint(.tint)
                 }

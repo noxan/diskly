@@ -72,10 +72,13 @@ enum Palette {
         return hues[index]
     }
 
-    /// Node → hue index for the children of `folder`.
-    static func indices(of folder: FileNode) -> [ObjectIdentifier: Int] {
-        Dictionary(uniqueKeysWithValues: folder.sortedChildren.prefix(hues.count)
-            .enumerated().map { ($1.id, $0) })
+    /// Neutral, apart from the grey of small folders and from each other.
+    static func color(_ reserved: ReservedSpace.Kind) -> Color {
+        switch reserved {
+        case .unscanned: dynamic(light: 0xcdcdcd, dark: 0x4d4d4d)
+        case .trashed: dynamic(light: 0xbdbdbd, dark: 0x606060)
+        case .free: dynamic(light: 0xe9e9e9, dark: 0x303030)
+        }
     }
 
     private static func dynamic(light: Int, dark: Int) -> Color {
@@ -86,6 +89,13 @@ enum Palette {
         return Color(nsColor: NSColor(name: nil) {
             $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light)
         })
+    }
+}
+
+extension AppModel {
+    func sizeText(_ node: FileNode) -> String {
+        if isRescanningFolder && scanningNode === node { return scannedBytes.byteStringFixed }
+        return isLive && unfinished.contains(node.id) ? node.size.byteStringFixed : node.sizeText
     }
 }
 
@@ -134,8 +144,26 @@ struct LegendDot: View {
 struct NodeRow<Icon: View>: View {
     let node: FileNode
     let marked: Bool
-    var chevron = false
-    @ViewBuilder let icon: Icon
+    let chevron: Bool
+    let busy: Bool          // still being scanned
+    let icon: Icon
+    // Copied out of the node: a scan changes a node in place, and a row given
+    // only the reference would not be redrawn.
+    private let title: String
+    private let size: String
+    private let canOpen: Bool
+
+    init(node: FileNode, marked: Bool, chevron: Bool = false, busy: Bool = false,
+         @ViewBuilder icon: () -> Icon) {
+        self.node = node
+        self.marked = marked
+        self.chevron = chevron
+        self.busy = busy
+        self.icon = icon()
+        title = node.title
+        size = node.sizeText
+        canOpen = node.canOpen
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -145,11 +173,14 @@ struct NodeRow<Icon: View>: View {
             }
             .frame(width: 16)
             .accessibilityHidden(true)
-            Text(node.title)
+            Text(title)
                 .lineLimit(1).truncationMode(.middle)
                 .strikethrough(marked)
             Spacer(minLength: 8)
-            Text(node.sizeText)
+            if busy {
+                ProgressView().controlSize(.mini).accessibilityLabel("Scanning")
+            }
+            Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .layoutPriority(1)
@@ -157,7 +188,7 @@ struct NodeRow<Icon: View>: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
-                    .opacity(node.canOpen ? 1 : 0)
+                    .opacity(canOpen ? 1 : 0)
                     .accessibilityHidden(true)
             }
         }
@@ -165,6 +196,30 @@ struct NodeRow<Icon: View>: View {
         .help(node.isSharedOnly ? FileNode.sharedHelp : "")
         .accessibilityElement(children: .combine)
         .accessibilityValue(marked ? "Marked for deletion" : "")
+    }
+}
+
+/// The reserved parts, below the items in the legend: text, not rows.
+struct ReservedRows: View {
+    let spaces: [ReservedSpace]
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(spaces) { space in
+                HStack(spacing: 8) {
+                    Circle().fill(Palette.color(space.kind))
+                        .strokeBorder(.secondary, lineWidth: 0.5)
+                        .frame(width: 9, height: 9)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(space.name)
+                    Spacer(minLength: 8)
+                    Text(space.size.byteString).monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 

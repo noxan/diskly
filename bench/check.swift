@@ -20,12 +20,26 @@ try Data(repeating: 1, count: 4 << 20).write(to: volume.appending(path: "a/share
 try files.copyItem(at: volume.appending(path: "a/shared"), to: volume.appending(path: "b/clone"))
 try Data(repeating: 2, count: 8 << 20).write(to: volume.appending(path: "big"))
 
-// Cancelled scan, then a rescan: a partial tree has no remainder.
+// Reserved space: the parts never go negative and always fill the disk.
+let space = DiskSpace(capacity: 100, used: 60)
+for (scanned, found, rest): (Int64, Int64, Int64) in [(0, 0, 60), (25, 25, 35), (60, 60, 0), (75, 60, 0), (-1, 0, 60)] {
+    check(space.found(scanned) == found && space.remainder(found: scanned) == rest, "disk parts at \(scanned)")
+    check(space.found(scanned) + space.remainder(found: scanned) + space.free == space.capacity, "disk sum at \(scanned)")
+}
+check(DiskSpace(capacity: 100, used: 150).free == 0 && DiskSpace(capacity: 100, used: -5).used == 0, "disk clamp")
+let none = DiskSpace(capacity: 0, used: 0)
+check(none.free == 0 && none.found(5) == 0 && none.remainder(found: 5) == 0, "empty disk")
+
+// Cancelled scan: a partial tree has no "not in scan". Rescanning its root
+// completes it, and then it does.
 model.scan(dropped: volume)
 model.cancelScan()
+check(model.notInScan == nil, "remainder after a cancelled scan")
 model.rescan(model.root!)
 await settle()
-check(model.notInScan == nil, "remainder after a cancelled scan")
+let missing = model.disk!.remainder(found: model.root!.size)
+check(missing > 0 && model.notInScan == missing, "remainder after completing a cancelled scan")
+check(model.reserved(for: model.root!).first?.size == missing, "chart lost the remainder")
 
 model.scan(dropped: volume)
 await settle()
@@ -208,8 +222,9 @@ check(model.path.isEmpty, "still inside a trashed folder")
 
 // A tree that goes away while the largest files are being read yields nothing:
 // walking the parents of what was read would trap. Nothing here holds a node.
-// The order is fixed, not timed: the request runs up to its await on the yield,
-// and cannot resume before this code suspends again.
+// The order is forced: holding the tree lock keeps the reader out, so the
+// request is still waiting, not returned, when the tree goes away. Run with the
+// read after the departure and with the read before it.
 try reset(["a/deep/deeper", "b"])
 for (path, mib) in [("a/one", 1), ("a/deep/deeper/five", 5), ("b/three", 3)] { try write(path, mib: mib) }
 func node(at names: [String]) -> FileNode {
@@ -220,14 +235,38 @@ let departures: [(String, () -> Void)] = [
     ("a folder rescan of an ancestor", { model.rescan(child("a")) }),
     ("a full rescan", { model.rescan() }),
 ]
+// Locks and semaphores are not for async code, hence the functions. Blocking the
+// main thread on them is the point: the request can't resume meanwhile.
+let read = DispatchSemaphore(value: 0)
+func holdTree() { model.treeLock.lock() }
+func releaseTree() { model.treeLock.unlock() }
+func awaitRead() { read.wait() }
+model.largestReadDone = { [read] in read.signal() }
 for (what, leave) in departures {
-    _ = await fullScan()
-    let inFlight = Task { await model.largestFiles(below: node(at: ["a", "deep", "deeper"])) != nil }
-    await Task.yield()
-    leave()
-    check(await inFlight.value == false, "largest files from before \(what)")
-    await settle()
+    for readFirst in [false, true] {
+        _ = await fullScan()
+        var asked = false
+        holdTree()
+        let inFlight = Task {
+            asked = true
+            return await model.largestFiles(below: node(at: ["a", "deep", "deeper"])) != nil
+        }
+        while !asked { await Task.yield() }     // it has run up to its await
+        if readFirst {
+            releaseTree()
+            awaitRead()
+            leave()
+        } else {
+            leave()
+            releaseTree()
+            awaitRead()
+        }
+        check(await inFlight.value == false, "largest files from before \(what), read first: \(readFirst)")
+        await settle()
+    }
 }
+
+model.largestReadDone = nil
 
 // After a folder rescan only nodes of the current tree are found, and views are
 // told to rebuild when it starts and when it swaps.
@@ -248,6 +287,166 @@ func attached(_ node: FileNode) -> Bool {
 }
 let fresh = await model.largestFiles(below: model.root!)!.files
 check(fresh.map(\.name) == ["five", "three", "one"] && fresh.allSatisfy(attached), "largest files after a rescan")
+
+// The live tree: deeper than the live levels, with shared data (kept within one
+// folder, so that which copy is charged doesn't depend on walk order).
+try reset(["l1/l2/l3/l4/l5", "l1/l2/l3/other/deeper", "l1/hollow", "w"])
+for (path, mib) in [("top", 1), ("l1/a", 1), ("l1/l2/b", 2), ("l1/l2/l3/c", 1), ("l1/l2/l3/l4/d", 3),
+                    ("l1/l2/l3/l4/l5/e", 2), ("l1/l2/l3/other/deeper/f", 1), ("w/g", 1)] {
+    try write(path, mib: mib)
+}
+try files.linkItem(at: volume.appending(path: "l1/l2/l3/l4/l5/e"),
+                   to: volume.appending(path: "l1/l2/l3/l4/l5/e2"))
+try files.copyItem(at: volume.appending(path: "w/g"), to: volume.appending(path: "w/g2"))
+
+/// Every folder as "path size shared", sorted.
+func dump(_ node: FileNode, _ path: String = "") -> [String] {
+    ["\(path) \(node.size) \(node.isShared) \(node.children.count)"]
+        + node.children.sorted { $0.name < $1.name }.flatMap { dump($0, path + "/" + $0.name) }
+}
+/// Each folder is the sum of its children, or is still marked unfinished.
+func consistent(_ node: FileNode) -> Bool {
+    guard node.isDirectory else { return true }
+    let sum = node.children.reduce(Int64(0)) { $0 + $1.size }
+    return (sum == node.size || (model.unfinished.contains(node.id) && sum < node.size))
+        && node.children.allSatisfy { $0.parent === node && consistent($0) }
+}
+func emptyRoot() -> FileNode { FileNode(name: "r", isDirectory: true, parent: nil, fixedURL: volume) }
+
+// Built entirely off the main thread, as folder rescans do it.
+let offMain = emptyRoot(), whole = NodeBuffer()
+await Scanner.scanStreaming(volume, parent: offMain, progress: ScanProgress(), buffer: whole, liveLevels: 0)
+for case .finished(_, let children) in whole.drain().events { offMain.children = children; offMain.total() }
+let finished = dump(offMain)
+check(finished.count > 10, "nothing scanned")
+
+_ = await fullScan()
+check(dump(model.root!) == finished, "live tree differs from a finished scan")
+check(model.unfinished.isEmpty, "folders left unfinished")
+
+// Clean Up measures a folder with the same call, keeping only the byte counter.
+let counter = ScanProgress()
+await Scanner.scanStreaming(volume, parent: emptyRoot(), progress: counter)
+check(counter.bytes == model.root!.size && counter.bytes > 0,
+      "cleanup size \(counter.bytes), full scan \(model.root!.size)")
+
+// The same, one event at a time: every state in between is consistent.
+model.goHome()
+let stepped = emptyRoot(), feed = NodeBuffer(), step = NodeBuffer()
+await Scanner.scanStreaming(volume, parent: stepped, progress: ScanProgress(), buffer: feed)
+check(stepped.children.isEmpty, "the scanner wrote to a live folder")
+for event in feed.drain().events {
+    switch event {
+    case .found(let folder, let nodes): step.found(folder, nodes)
+    case .finished(let folder, let children): step.finished(folder, children)
+    }
+    model.apply(step)
+    check(consistent(stepped), "inconsistent live tree")
+}
+check(dump(stepped) == finished && model.unfinished.isEmpty, "stepped tree differs")
+model.goHome()
+
+// Reserved space: parts fill the disk, are labelled by state, and after the
+// scan the remainder is the path bar's figure.
+let diskRoot = model.begin(volume, disk: DiskSpace(capacity: 100, used: 60))
+func spaces() -> [String] { model.reserved(for: diskRoot).map { "\($0.name) \($0.size)" } }
+check(spaces() == ["Not scanned yet 60", "Free space 40"], "first frame: \(spaces())")
+step.found(diskRoot, [FileNode(name: "a", isDirectory: false, size: 45, parent: diskRoot)])
+model.apply(step)
+check(spaces() == ["Not scanned yet 15", "Free space 40"], "part way: \(spaces())")
+check(model.parts(of: diskRoot).found == 0.45 && model.parts(of: diskRoot).reserved.last!.to == 1, "shares")
+model.finish(step, unreadable: [:])
+check(spaces() == ["Not in scan 15", "Free space 40"] && model.notInScan == 15, "finished: \(spaces())")
+_ = model.begin(volume, disk: DiskSpace(capacity: 100, used: 60))
+model.cancelScan()
+check(model.reserved(for: model.root!).map(\.name) == ["Not scanned", "Free space"], "cancelled")
+model.goHome()
+
+// Fixed order while live: an item keeps the place it got, later ones follow it,
+// small ones share one "Other". Size order returns at the end.
+let live = model.begin(volume, disk: DiskSpace(capacity: 100_000, used: 90_000))
+func arrive(_ name: String, _ size: Int64) -> FileNode {
+    let node = FileNode(name: name, isDirectory: false, size: size, parent: live)
+    step.found(live, [node])
+    model.apply(step)
+    return node
+}
+func order() -> [String] { model.shown(live).map(\.name) }
+_ = arrive("b", 200)
+_ = arrive("tiny", 1)
+_ = arrive("small", 2)
+check(order() == ["b", "Other"], "small items: \(order())")
+let c = arrive("c", 900)
+check(order() == ["b", "c", "Other"], "appended after earlier: \(order())")
+func hued() -> [String: Int] {
+    let hues = model.hues(model.root!)
+    return Dictionary(uniqueKeysWithValues: model.root!.children.compactMap { n in hues[n.id].map { (n.name, $0) } })
+}
+check(hued() == ["b": 0, "c": 1], "hue order: \(hued())")
+check(model.listed(live).map(\.name) == ["b", "c", "Other"], "list order")
+model.drill(into: model.shown(live).last!)
+_ = arrive("tinier", 1)
+check(model.current!.children.count == 3 && model.current!.size == 4, "open Other not kept current")
+step.finished(live, live.children)
+model.finish(step, unreadable: [:])
+check(order().first == c.name && !model.isLive, "not settled: \(order())")
+check(model.notInScan == 90_000 - live.size, "remainder differs from the disk's")
+model.goHome()
+
+// Tiny items first, a big one last: it takes the slot of the smallest tiny one.
+// The others keep theirs.
+let late = model.begin(volume, disk: nil)
+for (name, size): (String, Int64) in [("t1", 9), ("t2", 3), ("mid", 4000), ("t3", 5), ("t4", 6), ("t5", 7), ("waiting", 8)] {
+    step.found(late, [FileNode(name: name, isDirectory: false, size: size, parent: late)])
+    model.apply(step)
+    _ = model.shown(late)
+}
+let held = hued()
+check(held.count == 6 && held["waiting"] == nil, "first six: \(held)")
+step.found(late, [FileNode(name: "big", isDirectory: false, size: 100_000, parent: late)])
+model.apply(step)
+var expected = held
+expected["big"] = expected.removeValue(forKey: "t2")
+check(hued() == expected, "late big item: \(hued()), before \(held)")
+model.goHome()
+
+// Bytes from below the live levels, until the folder's own children arrive.
+let top = emptyRoot(), folder = FileNode(name: "deep", isDirectory: true, parent: top)
+step.found(top, [folder])
+step.credit(folder, bytes: 5)
+model.apply(step)
+check(top.size == 5 && folder.size == 5 && model.unfinished.contains(folder.id), "credit")
+step.credit(folder, bytes: 2)
+step.finished(folder, [FileNode(name: "f", isDirectory: false, size: 7, parent: folder)])
+model.apply(step)
+check(top.size == 7 && folder.size == 7 && model.unfinished.isEmpty, "credit counted twice")
+
+// Trash is refused during any scan.
+model.scan(dropped: volume)
+model.toggleMark(FileNode(name: "top", isDirectory: false, size: 1, parent: model.root!))
+check(model.isScanning && !model.canTrash, "trash allowed during a scan")
+model.cleanMarked()
+check(files.fileExists(atPath: volume.appending(path: "top").path), "trashed during a scan")
+model.clearMarks()
+await settle()
+check(model.canTrash, "trash still blocked after the scan")
+
+// Cancel and goHome with a scan under way.
+for i in 0..<20_000 {
+    files.createFile(atPath: volume.appending(path: "l1/l2/l3/l4/l5/\(i)").path, contents: nil)
+}
+for _ in 0..<5 {
+    model.scan(dropped: volume)
+    while model.isScanning && model.root!.children.isEmpty { try? await Task.sleep(for: .milliseconds(1)) }
+    model.cancelScan()
+    check(consistent(model.root!), "inconsistent tree after a cancel")
+    model.scan(dropped: volume)
+    try? await Task.sleep(for: .milliseconds(2))
+    model.goHome()
+    check(model.root == nil && model.unfinished.isEmpty && !model.isScanning, "goHome mid-scan")
+}
+_ = await fullScan()
+check(consistent(model.root!) && model.unfinished.isEmpty, "scan after goHome")
 
 // Cloud-only folders we refuse to download are not "unreadable".
 let registry = DirRegistry(rootPath: "/")
