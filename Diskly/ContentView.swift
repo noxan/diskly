@@ -309,6 +309,8 @@ private struct CleanupBar: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(!model.canTrash)
+                .help(model.isScanning
+                      ? "Wait for the scan to finish: a half-scanned folder must not be trashed" : "")
         }
         .padding(.horizontal, 14)
         .frame(height: 44)

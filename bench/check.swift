@@ -322,6 +322,16 @@ step.finished(folder, [FileNode(name: "f", isDirectory: false, size: 7, parent: 
 model.apply(step)
 check(top.size == 7 && folder.size == 7 && model.unfinished.isEmpty, "credit counted twice")
 
+// Trash is refused during any scan.
+model.scan(dropped: volume)
+model.toggleMark(FileNode(name: "top", isDirectory: false, size: 1, parent: model.root!))
+check(model.isScanning && !model.canTrash, "trash allowed during a scan")
+model.cleanMarked()
+check(files.fileExists(atPath: volume.appending(path: "top").path), "trashed during a scan")
+model.clearMarks()
+await settle()
+check(model.canTrash, "trash still blocked after the scan")
+
 // Cancel and goHome with a scan under way.
 for i in 0..<20_000 {
     files.createFile(atPath: volume.appending(path: "l1/l2/l3/l4/l5/\(i)").path, contents: nil)

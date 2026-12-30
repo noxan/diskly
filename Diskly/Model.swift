@@ -420,7 +420,8 @@ final class AppModel {
     /// thread, or walks a folder whose ancestors it needs alive.
     private(set) var isReadingTree = false
     private(set) var isRescanningFolder = false
-    var canTrash: Bool { !isReadingTree && !isRescanningFolder }
+    /// A half-scanned folder must not be trashed under the scanner.
+    var canTrash: Bool { !isScanning && !isReadingTree && !isRescanningFolder }
     var previewing = false             // Quick Look panel open (tracks `selected`)
     /// Changes when a scan or folder rescan starts, when a rescan swaps nodes
     /// and on leaving the scan.
