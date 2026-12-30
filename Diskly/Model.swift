@@ -958,7 +958,8 @@ final class AppModel {
     // MARK: Largest files
 
     /// Held while the tree is read off the main thread, and to mutate it.
-    private let treeLock = NSLock()
+    /// Internal so that checks can keep the reader out.
+    let treeLock = NSLock()
     private var largestTask: Task<[FileNode], Never>?
 
     /// Every change to an already scanned tree goes through here: it stops the

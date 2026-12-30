@@ -218,8 +218,9 @@ check(model.path.isEmpty, "still inside a trashed folder")
 
 // A tree that goes away while the largest files are being read yields nothing:
 // walking the parents of what was read would trap. Nothing here holds a node.
-// The order is fixed, not timed: the request runs up to its await on the yield,
-// and cannot resume before this code suspends again.
+// The order is forced: holding the tree lock keeps the reader out, so the
+// request is still waiting, not returned, when the tree goes away. Run with the
+// read after the departure and with the read before it.
 try reset(["a/deep/deeper", "b"])
 for (path, mib) in [("a/one", 1), ("a/deep/deeper/five", 5), ("b/three", 3)] { try write(path, mib: mib) }
 func node(at names: [String]) -> FileNode {
@@ -230,13 +231,30 @@ let departures: [(String, () -> Void)] = [
     ("a folder rescan of an ancestor", { model.rescan(child("a")) }),
     ("a full rescan", { model.rescan() }),
 ]
+// NSLock is not for async code; both ends here run on the main thread.
+func holdTree() { model.treeLock.lock() }
+func releaseTree() { model.treeLock.unlock() }
 for (what, leave) in departures {
-    _ = await fullScan()
-    let inFlight = Task { await model.largestFiles(below: node(at: ["a", "deep", "deeper"])) != nil }
-    await Task.yield()
-    leave()
-    check(await inFlight.value == false, "largest files from before \(what)")
-    await settle()
+    for readFirst in [false, true] {
+        _ = await fullScan()
+        var asked = false
+        holdTree()
+        let inFlight = Task {
+            asked = true
+            return await model.largestFiles(below: node(at: ["a", "deep", "deeper"])) != nil
+        }
+        while !asked { await Task.yield() }     // it has run up to its await
+        if readFirst {
+            releaseTree()
+            usleep(100_000)     // the read ends; the request can't resume until we suspend
+            leave()
+        } else {
+            leave()
+            releaseTree()
+        }
+        check(await inFlight.value == false, "largest files from before \(what), read first: \(readFirst)")
+        await settle()
+    }
 }
 
 // After a folder rescan only nodes of the current tree are found, and views are
