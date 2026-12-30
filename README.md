@@ -84,8 +84,8 @@ right-click Diskly in Applications → **Open** → **Open** in the prompt, or g
 
 - **Four views** (toolbar, View menu or ⌘1–4):
   - **Sunburst**: three levels as rings, with a list of the current folder.
-  - **Columns**: one column per folder, as in Finder.
   - **Map**: a treemap two levels deep.
+  - **Columns**: one column per folder, as in Finder.
   - **Largest Files**: the 100 biggest files below the current folder.
 - **Navigate** — click a folder in the sunburst or its list (double-click in Columns
   and Map) or press Return; the chart's centre or ⌘[ goes up, and Home goes back to

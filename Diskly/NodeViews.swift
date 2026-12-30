@@ -8,7 +8,7 @@
 import SwiftUI
 
 enum ViewMode: String, CaseIterable, Identifiable {
-    case sunburst, columns, map, largest
+    case sunburst, map, columns, largest   // the order shown everywhere
     var id: Self { self }
 
     static let key = "viewMode"
@@ -34,8 +34,8 @@ enum ViewMode: String, CaseIterable, Identifiable {
     var shortcut: KeyEquivalent {
         switch self {
         case .sunburst: "1"
-        case .columns: "2"
-        case .map: "3"
+        case .columns: "3"
+        case .map: "2"
         case .largest: "4"
         }
     }

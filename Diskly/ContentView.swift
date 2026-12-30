@@ -92,7 +92,7 @@ private struct Toolbar: ToolbarContent {
                     }
                 }
                 .pickerStyle(.segmented)
-                .help("View: Sunburst, Columns, Map, Largest Files (⌘1–4)")
+                .help("View: Sunburst, Map, Columns, Largest Files (⌘1–4)")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.rescan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
