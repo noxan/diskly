@@ -259,6 +259,86 @@ func attached(_ node: FileNode) -> Bool {
 let fresh = await model.largestFiles(below: model.root!)!.files
 check(fresh.map(\.name) == ["five", "three", "one"] && fresh.allSatisfy(attached), "largest files after a rescan")
 
+// The live tree: deeper than the live levels, with shared data (kept within one
+// folder, so that which copy is charged doesn't depend on walk order).
+try reset(["l1/l2/l3/l4/l5", "l1/l2/l3/other/deeper", "l1/hollow", "w"])
+for (path, mib) in [("top", 1), ("l1/a", 1), ("l1/l2/b", 2), ("l1/l2/l3/c", 1), ("l1/l2/l3/l4/d", 3),
+                    ("l1/l2/l3/l4/l5/e", 2), ("l1/l2/l3/other/deeper/f", 1), ("w/g", 1)] {
+    try write(path, mib: mib)
+}
+try files.linkItem(at: volume.appending(path: "l1/l2/l3/l4/l5/e"),
+                   to: volume.appending(path: "l1/l2/l3/l4/l5/e2"))
+try files.copyItem(at: volume.appending(path: "w/g"), to: volume.appending(path: "w/g2"))
+
+/// Every folder as "path size shared", sorted.
+func dump(_ node: FileNode, _ path: String = "") -> [String] {
+    ["\(path) \(node.size) \(node.isShared) \(node.children.count)"]
+        + node.children.sorted { $0.name < $1.name }.flatMap { dump($0, path + "/" + $0.name) }
+}
+/// Each folder is the sum of its children, or is still marked unfinished.
+func consistent(_ node: FileNode) -> Bool {
+    guard node.isDirectory else { return true }
+    let sum = node.children.reduce(Int64(0)) { $0 + $1.size }
+    return (sum == node.size || (model.unfinished.contains(node.id) && sum < node.size))
+        && node.children.allSatisfy { $0.parent === node && consistent($0) }
+}
+func emptyRoot() -> FileNode { FileNode(name: "r", isDirectory: true, parent: nil, fixedURL: volume) }
+
+// Built entirely off the main thread, as folder rescans do it.
+let offMain = emptyRoot(), whole = NodeBuffer()
+await Scanner.scanStreaming(volume, parent: offMain, progress: ScanProgress(), buffer: whole, liveLevels: 0)
+for case .finished(_, let children) in whole.drain().events { offMain.children = children; offMain.total() }
+let finished = dump(offMain)
+check(finished.count > 10, "nothing scanned")
+
+_ = await fullScan()
+check(dump(model.root!) == finished, "live tree differs from a finished scan")
+check(model.unfinished.isEmpty, "folders left unfinished")
+
+// The same, one event at a time: every state in between is consistent.
+model.goHome()
+let stepped = emptyRoot(), feed = NodeBuffer(), step = NodeBuffer()
+await Scanner.scanStreaming(volume, parent: stepped, progress: ScanProgress(), buffer: feed)
+check(stepped.children.isEmpty, "the scanner wrote to a live folder")
+for event in feed.drain().events {
+    switch event {
+    case .found(let folder, let nodes): step.found(folder, nodes)
+    case .finished(let folder, let children): step.finished(folder, children)
+    }
+    model.apply(step)
+    check(consistent(stepped), "inconsistent live tree")
+}
+check(dump(stepped) == finished && model.unfinished.isEmpty, "stepped tree differs")
+model.goHome()
+
+// Bytes from below the live levels, until the folder's own children arrive.
+let top = emptyRoot(), folder = FileNode(name: "deep", isDirectory: true, parent: top)
+step.found(top, [folder])
+step.credit(folder, bytes: 5)
+model.apply(step)
+check(top.size == 5 && folder.size == 5 && model.unfinished.contains(folder.id), "credit")
+step.credit(folder, bytes: 2)
+step.finished(folder, [FileNode(name: "f", isDirectory: false, size: 7, parent: folder)])
+model.apply(step)
+check(top.size == 7 && folder.size == 7 && model.unfinished.isEmpty, "credit counted twice")
+
+// Cancel and goHome with a scan under way.
+for i in 0..<20_000 {
+    files.createFile(atPath: volume.appending(path: "l1/l2/l3/l4/l5/\(i)").path, contents: nil)
+}
+for _ in 0..<5 {
+    model.scan(dropped: volume)
+    while model.isScanning && model.root!.children.isEmpty { try? await Task.sleep(for: .milliseconds(1)) }
+    model.cancelScan()
+    check(consistent(model.root!), "inconsistent tree after a cancel")
+    model.scan(dropped: volume)
+    try? await Task.sleep(for: .milliseconds(2))
+    model.goHome()
+    check(model.root == nil && model.unfinished.isEmpty && !model.isScanning, "goHome mid-scan")
+}
+_ = await fullScan()
+check(consistent(model.root!) && model.unfinished.isEmpty, "scan after goHome")
+
 // Cloud-only folders we refuse to download are not "unreadable".
 let registry = DirRegistry(rootPath: "/")
 registry.failed("/cloud", EDEADLK)

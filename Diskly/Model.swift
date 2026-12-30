@@ -221,17 +221,43 @@ nonisolated final class ScanProgress: @unchecked Sendable {
     var bytes: Int64 { state.withLock { $0.bytes } }
 }
 
-/// Holds fully-built top-level subtrees emitted by a streaming scan until the
-/// main actor drains them into the live tree. Each node is finished (immutable)
-/// before it lands here, so the published tree never races the scanner.
+/// What a running scan tells the main actor about the folders near the root.
+nonisolated enum ScanEvent: Sendable {
+    /// Entries of a live folder, published before what is below them is walked.
+    case found(FileNode, [FileNode])
+    /// A live folder is fully walked: its final children.
+    case finished(FileNode, [FileNode])
+}
+
+/// Carries a scan's events to the main actor, in order.
 nonisolated final class NodeBuffer: @unchecked Sendable {
-    private let items = Mutex([FileNode]())
-    func append(_ n: FileNode) { items.withLock { $0.append(n) } }
-    func drain() -> [FileNode] {
-        items.withLock { buf in
-            let out = buf
-            buf.removeAll()
-            return out
+    typealias Credits = [ObjectIdentifier: (node: FileNode, bytes: Int64)]
+    private let state = Mutex((events: [ScanEvent](), credits: Credits()))
+
+    func found(_ folder: FileNode, _ nodes: [FileNode]) {
+        guard !nodes.isEmpty else { return }
+        state.withLock { $0.events.append(.found(folder, nodes)) }
+    }
+
+    /// Bytes found too deep to be published yet, below the live `folder`.
+    func credit(_ folder: FileNode, bytes: Int64) {
+        guard bytes != 0 else { return }
+        state.withLock { $0.credits[folder.id, default: (folder, 0)].bytes += bytes }
+    }
+
+    func finished(_ folder: FileNode, _ children: [FileNode]) {
+        state.withLock {
+            $0.credits[folder.id] = nil     // the children's sizes include them
+            $0.events.append(.finished(folder, children))
+        }
+    }
+
+    /// Apply the events first, then the credits: a folder's `found` always
+    /// precedes its credits.
+    func drain() -> (events: [ScanEvent], credits: Credits) {
+        state.withLock { s in
+            defer { s = ([], [:]) }
+            return (s.events, s.credits)
         }
     }
 }
@@ -246,13 +272,22 @@ nonisolated final class NodeBuffer: @unchecked Sendable {
 
 extension Scanner {
 
-    /// Scan `root`'s contents, emitting each top-level child to `onChild` the
-    /// moment its whole subtree is built — so the UI can fill in progressively.
-    /// `parent` is the live root node the children attach to; the scanner only
-    /// ever hands back finished, immutable subtrees, so it never touches the
-    /// published tree (the caller appends them on the main actor).
-    /// ponytail: one task per top-level entry — fine for normal roots; a root
-    /// with tens of thousands of loose top-level files would over-spawn.
+    /// Folders up to this far below the scan root are published while the
+    /// scan walks them.
+    nonisolated static var liveLevels: Int { 3 }
+
+    private struct Context: Sendable {
+        let gate: ScanGate
+        let progress: ScanProgress
+        let registry: DirRegistry
+        let buffer: NodeBuffer
+        let liveLevels: Int
+    }
+
+    /// Scan `root`'s contents into `parent`, reporting to `buffer`. The scanner
+    /// never writes to `parent` or to a folder up to `liveLevels` below it: once
+    /// published, those belong to the main actor, which applies the events.
+    /// Deeper subtrees are built here and handed over finished.
     // @concurrent: the target builds with default-MainActor isolation +
     // approachable concurrency, under which these async funcs (and every
     // task-group child they spawn) otherwise run ON THE MAIN THREAD — a
@@ -260,73 +295,35 @@ extension Scanner {
     // it and freezing the UI. @concurrent pins them to the global executor.
     @concurrent
     static func scanStreaming(_ root: URL, parent: FileNode, progress: ScanProgress,
-                              registry: DirRegistry? = nil,
-                              onChild: @escaping @Sendable (FileNode) -> Void) async {
-        let gate = ScanGate(limit: ProcessInfo.processInfo.activeProcessorCount)
-        let rootPath = root.path
+                              registry: DirRegistry? = nil, buffer: NodeBuffer,
+                              liveLevels: Int = liveLevels) async {
         // Kills mount / firmlink / clone / hardlink double counts.
-        let registry = registry ?? DirRegistry(rootPath: rootPath)
-        let childPath: (String) -> String = { rootPath == "/" ? "/" + $0 : rootPath + "/" + $0 }
-        let rootFD = openDir(rootPath, registry: registry)
-        guard rootFD >= 0 else { return }
-        defer { close(rootFD) }             // group is awaited below, so fd outlives all openats
-        // Register the root too. Without this, a mount/bind that leads back to
-        // it can make the scanner walk the entire root a second time.
-        guard registry.shouldWalk(path: rootPath, fd: rootFD) else { return }
-        let contents = entries(fd: rootFD, path: rootPath, registry: registry)
-        progress.add(contents.count, bytes: contents.reduce(Int64(0)) { $0 + $1.size })
-        await withTaskGroup(of: Void.self) { group in
-            for e in contents {
-                if Task.isCancelled { break }
-                let child = FileNode(name: e.name, isDirectory: e.isDir, parent: parent)
-                if e.isDir && !e.isLink, gate.tryAcquire() {
-                    // The root used to spawn one task for every entry before
-                    // applying the gate. A folder with thousands of immediate
-                    // subdirectories could flood the cooperative executor and
-                    // look permanently stuck. Apply the same bounded fan-out
-                    // here as at every lower level.
-                    group.addTask {
-                        defer { gate.release() }
-                        let start = Date()
-                        await build(child, parentFD: rootFD, name: e.name,
-                                    path: childPath(e.name),
-                                    gate: gate, progress: progress, registry: registry)
-                        reportSlow("top-level folder", path: childPath(e.name),
-                                   since: start)
-                        if !Task.isCancelled { onChild(child) }
-                    }
-                } else if e.isDir && !e.isLink {
-                    // Keep making progress without adding an unbounded number
-                    // of queued tasks when all worker slots are occupied.
-                    let start = Date()
-                    await build(child, parentFD: rootFD, name: e.name,
-                                path: childPath(e.name),
-                                gate: gate, progress: progress, registry: registry)
-                    reportSlow("top-level folder", path: childPath(e.name),
-                               since: start)
-                    if !Task.isCancelled { onChild(child) }
-                } else {
-                    child.size = e.size
-                    child.shareKey = e.shared
-                    child.isShared = e.isShared
-                    onChild(child)
-                }
-            }
-        }
+        let context = Context(
+            gate: ScanGate(limit: ProcessInfo.processInfo.activeProcessorCount),
+            progress: progress, registry: registry ?? DirRegistry(rootPath: root.path),
+            buffer: buffer, liveLevels: liveLevels)
+        await build(parent, parentFD: AT_FDCWD, name: root.path, path: root.path,
+                    level: 0, owner: parent, context)
     }
 
-    /// Populate a directory node: plain files inline; subdirectories in parallel
-    /// while gate slots are free, otherwise recursed inline. The directory is
-    /// opened via openat(2) relative to the parent's fd (single-component path
+    /// Walk a directory: plain files inline; subdirectories in parallel while
+    /// gate slots are free, otherwise recursed inline. The directory is opened
+    /// via openat(2) relative to the parent's fd (single-component path
     /// resolution — full-path open() was the measured scan bottleneck); the fd
     /// stays open until the subtree finishes so children can do the same.
+    /// `owner` is the nearest live folder above a deep `node`.
     @concurrent
     private static func build(_ node: FileNode, parentFD: Int32, name: String,
-                              path: String,
-                              gate: ScanGate, progress: ScanProgress,
-                              registry: DirRegistry) async {
+                              path: String, level: Int, owner: FileNode,
+                              _ context: Context) async {
         if Task.isCancelled { return }       // bail fast when the scan is cancelled
-        let fd = openDir(at: parentFD, name, path: path, registry: registry)
+        let live = level <= context.liveLevels
+        var kids: [FileNode] = []
+        // A live folder is reported however it ends, unless it is cut short.
+        defer { if live, !Task.isCancelled { context.buffer.finished(node, kids) } }
+        let start = Date()
+        defer { if level == 1 { reportSlow("top-level folder", path: path, since: start) } }
+        let fd = openDir(at: parentFD, name, path: path, registry: context.registry)
         guard fd >= 0 else { return }
         defer { close(fd) }
         // Skip a physical directory we've already walked. Firmlinks expose the
@@ -335,58 +332,65 @@ extension Scanner {
         // node stays in the tree (path visible) but its subtree is not walked,
         // so its size stays 0. `path` is threaded down as a plain string —
         // deriving it from node.url would rebuild the URL chain per directory.
-        guard registry.shouldWalk(path: path, fd: fd) else { return }
-        let contents = entries(fd: fd, path: path, registry: registry)
-        progress.add(contents.count, bytes: contents.reduce(Int64(0)) { $0 + $1.size })
+        guard context.registry.shouldWalk(path: path, fd: fd) else { return }
+        let contents = entries(fd: fd, path: path, registry: context.registry)
+        let bytes = contents.reduce(Int64(0)) { $0 + $1.size }
+        context.progress.add(contents.count, bytes: bytes)
+        if !live { context.buffer.credit(owner, bytes: bytes) }
 
-        var kids: [FileNode] = []
         kids.reserveCapacity(contents.count)
 
         // Files inline; collect subdirs first so leaf dirs (most dirs) and
         // single-subdir chains never pay for task-group setup. Symlinks are
         // never followed — avoids loops and double-counting.
-        var dirs: [DirEntry] = []
+        var dirs: [(node: FileNode, name: String)] = []
         for e in contents {
+            let child = FileNode(name: e.name, isDirectory: e.isDir, parent: node)
             if e.isDir && !e.isLink {
-                dirs.append(e)
+                dirs.append((child, e.name))
             } else {
-                let child = FileNode(name: e.name, isDirectory: e.isDir, parent: node)
                 child.size = e.size
                 child.shareKey = e.shared
                 child.isShared = e.isShared
                 kids.append(child)
             }
         }
+        if live {
+            context.buffer.found(node, level < context.liveLevels ? kids + dirs.map(\.node) : kids)
+        }
+        let below = live ? node : owner
+        let prefix = path == "/" ? "/" : path + "/"
         if dirs.count == 1 {
             // One subdir: nothing to run in parallel with — recurse inline.
-            let e = dirs[0]
-            let child = FileNode(name: e.name, isDirectory: true, parent: node)
-            await build(child, parentFD: fd, name: e.name, path: path + "/" + e.name,
-                        gate: gate, progress: progress, registry: registry)
+            let (child, name) = dirs[0]
+            await build(child, parentFD: fd, name: name, path: prefix + name,
+                        level: level + 1, owner: below, context)
             kids.append(child)
         } else if dirs.count > 1 {
             await withTaskGroup(of: FileNode.self) { group in
-                for e in dirs {
-                    let child = FileNode(name: e.name, isDirectory: true, parent: node)
-                    let childPath = path + "/" + e.name
-                    if gate.tryAcquire() {
+                for (child, name) in dirs {
+                    if Task.isCancelled { break }
+                    let childPath = prefix + name
+                    if context.gate.tryAcquire() {
                         group.addTask {
-                            defer { gate.release() }
-                            await build(child, parentFD: fd, name: e.name, path: childPath,
-                                        gate: gate, progress: progress, registry: registry)
+                            defer { context.gate.release() }
+                            await build(child, parentFD: fd, name: name, path: childPath,
+                                        level: level + 1, owner: below, context)
                             return child
                         }
                     } else {
-                        await build(child, parentFD: fd, name: e.name, path: childPath,
-                                    gate: gate, progress: progress, registry: registry)
+                        await build(child, parentFD: fd, name: name, path: childPath,
+                                    level: level + 1, owner: below, context)
                         kids.append(child)
                     }
                 }
                 for await c in group { kids.append(c) }
             }
         }
-        node.children = kids
-        node.total()
+        if !live {
+            node.children = kids
+            node.total()
+        }
     }
 }
 
@@ -399,6 +403,8 @@ final class AppModel {
     var selected: FileNode?
     var hovered: FileNode?             // under the pointer (sunburst, map)
     var isScanning = false
+    /// Live folders the running (or cancelled) scan has not finished walking.
+    private(set) var unfinished: Set<ObjectIdentifier> = []
     var scannedCount = 0               // live item count during a scan
     var scannedBytes: Int64 = 0        // live bytes seen during a scan
     var scanningNode: FileNode?
@@ -528,10 +534,10 @@ final class AppModel {
             await MainActor.run { self.isReadingTree = false }
             if Task.isCancelled { return }
             let registry = DirRegistry(rootPath: rootPath, claimed: claimed)
+            // No live levels: only `node` is reported, and nothing is shown
+            // until the swap.
             await Scanner.scanStreaming(nodeURL, parent: node, progress: progress,
-                                        registry: registry) {
-                buffer.append($0)
-            }
+                                        registry: registry, buffer: buffer, liveLevels: 0)
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
@@ -546,7 +552,9 @@ final class AppModel {
                     self.path.removeSubrange((i + 1)...)
                 }
                 self.mutateTree {
-                    node.children = buffer.drain()
+                    node.children = buffer.drain().events.reduce(into: []) { children, event in
+                        if case .finished(_, let final) = event { children = final }
+                    }
                     var current: FileNode? = node
                     while let item = current {
                         item.total()
@@ -592,6 +600,7 @@ final class AppModel {
         isRescanningFolder = false
         notInScan = nil
         disk = nil
+        unfinished = []
     }
 
     /// Root we hold a security-scoped access grant on (from the open panel), so
@@ -627,6 +636,7 @@ final class AppModel {
                             isDirectory: true, parent: nil, fixedURL: url)
         root = tree
         scanningNode = tree
+        unfinished = [tree.id]
         path = []
         version += 1
         unreadable = [:]
@@ -638,13 +648,11 @@ final class AppModel {
         let registry = DirRegistry(rootPath: url.path)
         scanTask = Task.detached(priority: .userInitiated) {
             await Scanner.scanStreaming(url, parent: tree, progress: progress,
-                                        registry: registry) {
-                buffer.append($0)
-            }
+                                        registry: registry, buffer: buffer)
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
-                self.attach(buffer.drain(), to: tree)   // final flush
+                self.apply(buffer)   // final flush
                 self.unreadable = registry.unreadable
                 if let gap = self.disk?.remainder(found: tree.size), gap > 0 {
                     self.notInScan = gap
@@ -654,26 +662,54 @@ final class AppModel {
                 self.version += 1
             }
         }
-        // Drain finished subtrees into the live tree (and poll the counter)
-        // on the main actor, coalescing redraws to ~10fps.
+        // Poll the counter on the main actor at ~10fps, and drain the events
+        // into the live tree at most 4 times a second.
         Task { @MainActor in
+            var tick = 0
             while isScanning && scanGeneration == generation {
                 scannedCount = progress.count
                 scannedBytes = progress.bytes
-                attach(buffer.drain(), to: tree)
+                if tick % 3 == 0 { apply(buffer) }
+                tick += 1
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
 
-    /// Append freshly-built subtrees to the live root, growing its size and
-    /// refreshing the views. No-op when nothing new arrived.
-    private func attach(_ children: [FileNode], to root: FileNode) {
-        guard !children.isEmpty else { return }
-        root.children.append(contentsOf: children)
-        root.size += children.reduce(0) { $0 + $1.size }
-        if children.contains(where: \.isShared) { root.isShared = true }
-        root.invalidate()
+    /// Apply a scan's news to the live tree: append or replace children and
+    /// carry the size changes up to the root. No-op when nothing new arrived.
+    /// Internal so that checks can step a scan.
+    func apply(_ buffer: NodeBuffer) {
+        let (events, credits) = buffer.drain()
+        guard !events.isEmpty || !credits.isEmpty else { return }
+        var touched: [ObjectIdentifier: FileNode] = [:]
+        func grow(_ folder: FileNode, by bytes: Int64, shared: Bool) {
+            var n: FileNode? = folder
+            while let c = n {
+                c.size += bytes
+                if shared { c.isShared = true }
+                touched[c.id] = c
+                n = c.parent
+            }
+        }
+        for event in events {
+            switch event {
+            case .found(let folder, let nodes):
+                folder.children += nodes
+                grow(folder, by: nodes.reduce(0) { $0 + $1.size },
+                     shared: nodes.contains { $0.isShared })
+                for node in nodes where node.isDirectory { unfinished.insert(node.id) }
+            case .finished(let folder, let children):
+                // Holds every node found before, so selection and marks stay.
+                let size = children.reduce(Int64(0)) { $0 + $1.size }
+                folder.children = children
+                grow(folder, by: size - folder.size, shared: children.contains { $0.isShared })
+                unfinished.remove(folder.id)
+            }
+        }
+        for (folder, bytes) in credits.values { grow(folder, by: bytes, shared: false) }
+        for node in touched.values { node.invalidate() }
+        refreshAggregates()
         version += 1
     }
 
