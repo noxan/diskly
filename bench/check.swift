@@ -206,6 +206,31 @@ check(model.root!.size == rest, "size after trashing nested marks")
 check(ReclaimedLog.shared.total - logged == freed, "freed total with nested marks")
 check(model.path.isEmpty, "still inside a trashed folder")
 
+// A folder rescan swaps nodes: a request in flight yields nothing, views are told
+// to rebuild, and nothing found afterwards is an old node.
+try reset(["a/deep", "b"])
+for (path, mib) in [("a/one", 1), ("a/deep/five", 5), ("b/three", 3)] { try write(path, mib: mib) }
+_ = await fullScan()
+let old = await model.largestFiles(below: model.root!)!    // keeps the old nodes' addresses taken
+let inFlight = Task { await model.largestFiles(below: model.root!) }
+await Task.yield()
+var tree = model.treeID
+model.rescan(child("a"))
+check(model.treeID != tree, "views not rebuilt when a rescan starts")
+tree = model.treeID
+check(await inFlight.value == nil, "late largest files from before a rescan")
+await settle()
+check(model.treeID != tree, "views not rebuilt after the swap")
+let fresh = await model.largestFiles(below: model.root!)!
+func attached(_ node: FileNode) -> Bool {
+    var n = node
+    while let p = n.parent, p.children.contains(n) { n = p }
+    return n === model.root
+}
+check(fresh.map(\.name) == ["five", "three", "one"] && fresh.allSatisfy(attached), "largest files after a rescan")
+// old: five, three, one. Those in "a" were replaced, "three" was not.
+check(!fresh.contains(old[0]) && !fresh.contains(old[2]) && fresh.contains(old[1]), "stale largest files")
+
 // Cloud-only folders we refuse to download are not "unreadable".
 let registry = DirRegistry(rootPath: "/")
 registry.failed("/cloud", EDEADLK)

@@ -431,7 +431,7 @@ private struct ScanView: View {
                         ContentUnavailableView("Empty folder", systemImage: "tray")
                     }
                 } else {
-                    content
+                    content.id(model.treeID)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

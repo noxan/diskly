@@ -414,6 +414,10 @@ final class AppModel {
     private(set) var isRescanningFolder = false
     var canTrash: Bool { !isReadingTree && !isRescanningFolder }
     var previewing = false             // Quick Look panel open (tracks `selected`)
+    /// Changes when a scan or folder rescan starts and when a rescan swaps
+    /// nodes. Views are rebuilt on it, so none keeps a node past a swap: an old
+    /// node's `parent` is unowned.
+    private(set) var treeID = 0
 
     var current: FileNode? { path.last ?? root }
 
@@ -495,6 +499,8 @@ final class AppModel {
         guard node.isDirectory, !isScanning, !isReadingTree else { return }
         scanGeneration += 1
         let generation = scanGeneration
+        largestTask?.cancel()
+        treeID += 1
         isScanning = true
         scanningNode = node
         scannedCount = 0
@@ -531,7 +537,9 @@ final class AppModel {
                 self.marked.removeAll()
                 self.selected = nil
                 self.hovered = nil
-                if let i = self.path.firstIndex(where: { $0 === node }) {
+                if node === self.root {
+                    self.path = []
+                } else if let i = self.path.firstIndex(where: { $0 === node }) {
                     self.path.removeSubrange((i + 1)...)
                 }
                 self.mutateTree {
@@ -550,6 +558,7 @@ final class AppModel {
                 self.isRescanningFolder = false
                 self.isScanning = false
                 self.scanningNode = nil
+                self.treeID += 1
                 self.version += 1
             }
         }
@@ -593,6 +602,8 @@ final class AppModel {
         scanGeneration += 1
         let generation = scanGeneration
         scanTask?.cancel()
+        largestTask?.cancel()
+        treeID += 1
         accessedURL?.stopAccessingSecurityScopedResource()
         // Prefer an existing grant (self or ancestor); else this is a fresh
         // user selection from the picker, which is itself granted.
