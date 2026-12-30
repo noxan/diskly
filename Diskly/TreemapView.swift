@@ -16,7 +16,7 @@ struct Tile {
 enum Treemap {
     /// Squarified treemap layout (Bruls et al.). Keeps tiles near square so
     /// sizes stay visually comparable.
-    /// `sorted: false` keeps the given order, which a live scan holds fixed.
+    /// `sorted: false` keeps the given order, which a scan holds fixed.
     static func layout(_ nodes: [FileNode], in rect: CGRect, sorted: Bool = true) -> [Tile] {
         var positive = nodes.filter { $0.size > 0 }
         if sorted { positive.sort { $0.size > $1.size } }
@@ -124,7 +124,6 @@ private final class MapCache {
 
     private func layout(_ folder: FileNode, _ model: AppModel, _ size: CGSize) -> [MapTile] {
         let hues = model.hues(folder)
-        let sorted = !model.isLive
         // Too small to see is too small to hit or announce.
         func visible(_ r: CGRect) -> Bool { r.width >= 4 && r.height >= 4 }
         var out: [MapTile] = []
@@ -137,7 +136,8 @@ private final class MapCache {
         }
         spaces = parts.reserved.map { ($0.space, strip($0.from, $0.to).insetBy(dx: 2, dy: 2)) }
             .filter { visible($0.1) }
-        for tile in Treemap.layout(model.shown(folder), in: strip(0, parts.found), sorted: sorted) {
+        for tile in Treemap.layout(model.shown(folder), in: strip(0, parts.found),
+                                   sorted: !model.isOrdered(folder)) {
             let rect = tile.rect.insetBy(dx: 2, dy: 2), node = tile.node
             guard visible(rect) else { continue }
             var top = MapTile(node: node, rect: rect, hue: hues[node.id], nested: false)
@@ -148,7 +148,8 @@ private final class MapCache {
                !model.isLive || node.children.reduce(0, { $0 + $1.size }) == node.size {
                 inner = Treemap.layout(model.shown(node), in: CGRect(
                     x: rect.minX + 3, y: rect.minY + MapTile.header,
-                    width: rect.width - 6, height: rect.height - MapTile.header - 3), sorted: sorted)
+                    width: rect.width - 6, height: rect.height - MapTile.header - 3),
+                                       sorted: !model.isOrdered(node))
             }
             top.framed = !inner.isEmpty
             out.append(top)

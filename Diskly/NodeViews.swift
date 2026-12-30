@@ -58,8 +58,8 @@ struct ViewModeCommands: Commands {
 
 // MARK: - Colours
 
-/// Sunburst and Map: the six largest children of the current folder get a hue,
-/// in order; everything else is grey.
+/// Sunburst and Map: a child of the current folder has the hue of its place, six
+/// in turn; "Other" and what is lumped into it are grey.
 enum Palette {
     private static let hues: [Color] = [
         (0x257de0, 0x338ced), (0xf47230, 0xe76624), (0x00b894, 0x00a888),

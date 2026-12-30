@@ -556,6 +556,7 @@ final class AppModel {
                 } else if let i = self.path.firstIndex(where: { $0 === node }) {
                     self.path.removeSubrange((i + 1)...)
                 }
+                self.forgetOrders(within: node)
                 self.mutateTree {
                     node.children = buffer.drain().events.reduce(into: []) { children, event in
                         if case .finished(_, let final) = event { children = final }
@@ -662,7 +663,6 @@ final class AppModel {
         }
         isScanning = false
         scanningNode = nil
-        orders = [:]       // settle: size order, final hues
         version += 1
     }
 
@@ -754,7 +754,6 @@ final class AppModel {
         isScanning = false
         scanningNode = nil
         isRescanningFolder = false
-        orders = [:]
         version += 1
         // Re-grant access to the still-displayed root (the cancelled scan may
         // have swapped the security scope to a different folder).
@@ -906,20 +905,42 @@ final class AppModel {
 
     /// While live, a folder's items keep the place they got when they first
     /// became big enough to draw; the smaller ones are lumped into one "Other".
+    /// The order stays after the scan, so that nothing jumps when it ends.
     private struct Order {
+        let folder: FileNode
         var placed: [FileNode] = []
         var ids: Set<ObjectIdentifier> = []
         var other: FileNode?
         var hues: [ObjectIdentifier: Int] = [:]
+        var places = 0          // ever given: hues don't move up when one leaves
         var shown: [FileNode] = []
         var version = -1
     }
 
+    /// Created only while live. They hold nodes strongly and `parent` is
+    /// unowned: see `forgetOrders`.
     @ObservationIgnored private var orders: [ObjectIdentifier: Order] = [:]
 
+    /// Call while everything is still alive, before `node`'s subtree is replaced
+    /// or removed: the orders in it would outlive their folders' ancestors, and a
+    /// new node could reuse the key.
+    private func forgetOrders(within node: FileNode) {
+        orders = orders.filter { !$0.value.folder.isWithin([node.id]) }
+    }
+
+    /// `folder` shows its items in the order of the scan, not by size.
+    func isOrdered(_ folder: FileNode) -> Bool { isLive || orders[folder.id] != nil }
+
     private func order(of folder: FileNode) -> Order {
-        var order = orders[folder.id] ?? Order()
+        var order = orders[folder.id] ?? Order(folder: folder)
         guard order.version != version else { return order }
+        // Trashed, or moved out of an "Other".
+        let present = Set(folder.children.map(\.id))
+        for node in order.placed where !present.contains(node.id) {
+            order.ids.remove(node.id)
+            order.hues[node.id] = nil
+        }
+        order.placed.removeAll { !present.contains($0.id) }
         // About half a degree of the folder's circle; on a disk, of the disk.
         let whole = (folder === root ? disk?.capacity : nil) ?? folder.size
         var rest: [FileNode] = []
@@ -927,6 +948,8 @@ final class AppModel {
             if folder.isAggregate || child.size >= whole / 720 {
                 order.placed.append(child)
                 order.ids.insert(child.id)
+                order.hues[child.id] = order.places % Self.hueSlots
+                order.places += 1
             } else {
                 rest.append(child)
             }
@@ -938,18 +961,6 @@ final class AppModel {
         } else if rest.count > 1 {
             order.other = FileNode.aggregate(of: rest, parent: folder)
         }
-        // Free slots go in place order. After that only an item of 1/50 of the
-        // folder takes one, from the smallest holder under 1/100; else no hue moves.
-        for node in order.placed where order.hues.count < Self.hueSlots {
-            if order.hues[node.id] == nil { order.hues[node.id] = order.hues.count }
-        }
-        for node in order.placed.sorted(by: { $0.size > $1.size })
-        where order.hues[node.id] == nil && node.size >= folder.size / 50 {
-            guard let holder = order.placed
-                .filter({ order.hues[$0.id] != nil && $0.size < folder.size / 100 })
-                .min(by: { $0.size < $1.size }) else { break }
-            order.hues[node.id] = order.hues.removeValue(forKey: holder.id)
-        }
         order.shown = order.placed + (rest.count > 1 ? [order.other!] : rest)
         order.version = version
         orders[folder.id] = order
@@ -958,24 +969,27 @@ final class AppModel {
 
     /// The items of `folder` as a chart draws them.
     func shown(_ folder: FileNode) -> [FileNode] {
-        isLive ? order(of: folder).shown : folder.displayChildren
+        isOrdered(folder) ? order(of: folder).shown : folder.displayChildren
     }
 
-    /// The items of `folder` as a list shows them.
-    func listed(_ folder: FileNode) -> [FileNode] {
-        guard isLive else { return folder.listedChildren }
-        return order(of: folder).shown
-            + folder.children.filter { $0.size == 0 && $0.isShared }.sorted { $0.name < $1.name }
+    /// The items of `folder` as a list shows them. `kept: false` for a list that
+    /// came after the scan: by size, with every item.
+    func listed(_ folder: FileNode, kept: Bool = true) -> [FileNode] {
+        guard isLive || kept && isOrdered(folder) else { return folder.listedChildren }
+        let order = order(of: folder)
+        return order.shown + folder.children
+            .filter { $0.size == 0 && $0.isShared && !order.ids.contains($0.id) }
+            .sorted { $0.name < $1.name }
     }
 
     nonisolated static let hueSlots = 6
 
-    /// Node → hue index for the items of `folder`: its largest, or while live
-    /// whichever hold a slot.
+    /// Node → hue index for the items of `folder`, by their place. "Other", and
+    /// what is lumped into it, has none.
     func hues(_ folder: FileNode) -> [ObjectIdentifier: Int] {
-        guard !isLive else { return order(of: folder).hues }
-        return Dictionary(uniqueKeysWithValues: folder.sortedChildren.prefix(Self.hueSlots)
-            .enumerated().map { ($1.id, $0) })
+        guard !isOrdered(folder) else { return order(of: folder).hues }
+        return Dictionary(uniqueKeysWithValues: folder.displayChildren.enumerated()
+            .compactMap { $1.isAggregate ? nil : ($1.id, $0 % Self.hueSlots) })
     }
 
     // MARK: Largest files
@@ -1126,6 +1140,7 @@ final class AppModel {
         }
         if selected?.isWithin([node.id]) == true { selected = nil }
         if hovered?.isWithin([node.id]) == true { hovered = nil }
+        forgetOrders(within: node)
         mutateTree {
             parent.children.remove(at: idx)
             var p: FileNode? = parent

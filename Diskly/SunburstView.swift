@@ -321,7 +321,7 @@ private struct Legend: View {
                 return .handled
             }
             .nodeKeys(model) { highlighted }
-            .accessibilityLabel("Contents of \(folder.name)\(model.isLive ? "" : ", largest first")")
+            .accessibilityLabel("Contents of \(folder.name)\(model.isOrdered(folder) ? "" : ", largest first")")
             .onAppear { focused = true }
             if !reserved.isEmpty {
                 Divider()

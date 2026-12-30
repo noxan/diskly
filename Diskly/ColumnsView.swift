@@ -10,15 +10,24 @@ import SwiftUI
 struct ColumnsView: View {
     let model: AppModel
     @FocusState private var focused: ObjectIdentifier?
+    /// On screen during the scan: keeps the scan's order when it ends.
+    @State private var kept: Bool
+
+    init(model: AppModel) {
+        self.model = model
+        _kept = State(initialValue: model.isLive)
+    }
+
+    private func items(_ folder: FileNode) -> [FileNode] { model.listed(folder, kept: kept) }
 
     var body: some View {
         let _ = model.version
         // An "Other" folder has no column: the one before it lists everything.
         let folders = model.breadcrumbs.filter { !$0.isAggregate }
         let selected = folders.last.flatMap {
-            FileNode.standIn(for: model.selected, among: model.listed($0))
+            FileNode.standIn(for: model.selected, among: items($0))
         }
-        let preview = selected.flatMap { $0.isDirectory && !model.listed($0).isEmpty ? $0 : nil }
+        let preview = selected.flatMap { $0.isDirectory && !items($0).isEmpty ? $0 : nil }
         let columns = folders + [preview].compactMap { $0 }
 
         ScrollViewReader { proxy in
@@ -42,7 +51,7 @@ struct ColumnsView: View {
 
     private func column(_ folder: FileNode, at i: Int, in columns: [FileNode],
                         highlighted: FileNode?) -> some View {
-        let rows = model.listed(folder)
+        let rows = items(folder)
         func row(_ ids: Set<FileNode.ID>) -> FileNode? { rows.first { ids.contains($0.id) } }
         /// Selecting in a column makes its folder the current one.
         func select(_ node: FileNode) {
@@ -53,7 +62,7 @@ struct ColumnsView: View {
         func enter() {
             guard let highlighted, highlighted.canOpen else { return }
             model.drill(into: highlighted)
-            model.selected = model.listed(highlighted).first
+            model.selected = items(highlighted).first
             Task { focused = highlighted.id }
         }
         return List(selection: Binding(
