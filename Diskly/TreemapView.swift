@@ -16,8 +16,10 @@ struct Tile {
 enum Treemap {
     /// Squarified treemap layout (Bruls et al.). Keeps tiles near square so
     /// sizes stay visually comparable.
-    static func layout(_ nodes: [FileNode], in rect: CGRect) -> [Tile] {
-        let positive = nodes.filter { $0.size > 0 }.sorted { $0.size > $1.size }
+    /// `sorted: false` keeps the given order, which a live scan holds fixed.
+    static func layout(_ nodes: [FileNode], in rect: CGRect, sorted: Bool = true) -> [Tile] {
+        var positive = nodes.filter { $0.size > 0 }
+        if sorted { positive.sort { $0.size > $1.size } }
         let total = Double(positive.reduce(Int64(0)) { $0 + $1.size })
         guard total > 0, rect.width > 1, rect.height > 1 else { return [] }
 
@@ -30,8 +32,7 @@ enum Treemap {
 
         func side() -> Double { Double(min(free.width, free.height)) }
 
-        // Worst (largest) aspect ratio of a row. Items arrive sorted, so its
-        // largest is the first one and its smallest the last.
+        // Worst (largest) aspect ratio of a row.
         var sum = 0.0                              // area of `row`
         func worst(_ sum: Double, _ largest: Double, _ smallest: Double, _ w: Double) -> Double {
             guard sum > 0, smallest > 0, w > 0 else { return .infinity }
@@ -70,11 +71,14 @@ enum Treemap {
         }
 
         var i = 0
+        var largest = 0.0, smallest = 0.0          // of `row`
         while i < items.count {
             let item = items[i]
             let w = side()
-            if row.isEmpty || worst(sum, row[0].area, row[row.count - 1].area, w)
-                >= worst(sum + item.area, row[0].area, item.area, w) {
+            if row.isEmpty || worst(sum, largest, smallest, w)
+                >= worst(sum + item.area, max(largest, item.area), min(smallest, item.area), w) {
+                largest = row.isEmpty ? item.area : max(largest, item.area)
+                smallest = row.isEmpty ? item.area : min(smallest, item.area)
                 row.append(item)
                 sum += item.area
                 i += 1
@@ -106,29 +110,34 @@ private final class MapCache {
     private var key = ""
     private var tiles: [MapTile] = []
 
-    func tiles(_ folder: FileNode, _ version: Int, _ size: CGSize) -> (key: String, tiles: [MapTile]) {
-        let k = "\(folder.id)|\(version)|\(Int(size.width))x\(Int(size.height))"
+    func tiles(_ folder: FileNode, _ model: AppModel, _ size: CGSize) -> (key: String, tiles: [MapTile]) {
+        let k = "\(folder.id)|\(model.version)|\(Int(size.width))x\(Int(size.height))"
         if k != key {
-            tiles = layout(folder, size)
+            tiles = layout(folder, model, size)
             key = k
         }
         return (key, tiles)
     }
 
-    private func layout(_ folder: FileNode, _ size: CGSize) -> [MapTile] {
-        let hues = Palette.indices(of: folder)
+    private func layout(_ folder: FileNode, _ model: AppModel, _ size: CGSize) -> [MapTile] {
+        let hues = model.hues(folder)
+        let sorted = !model.isLive
         // Too small to see is too small to hit or announce.
         func visible(_ r: CGRect) -> Bool { r.width >= 4 && r.height >= 4 }
         var out: [MapTile] = []
-        for tile in Treemap.layout(folder.displayChildren, in: CGRect(origin: .zero, size: size)) {
+        for tile in Treemap.layout(model.shown(folder), in: CGRect(origin: .zero, size: size),
+                                   sorted: sorted) {
             let rect = tile.rect.insetBy(dx: 2, dy: 2), node = tile.node
             guard visible(rect) else { continue }
             var top = MapTile(node: node, rect: rect, hue: hues[node.id], nested: false)
             var inner: [Tile] = []
-            if node.isDirectory, !node.isAggregate, rect.width >= 80, rect.height >= 64 {
-                inner = Treemap.layout(node.displayChildren, in: CGRect(
+            // A folder whose contents are only partly known is not framed: its
+            // few known files would seem to fill it.
+            if node.isDirectory, !node.isAggregate, rect.width >= 80, rect.height >= 64,
+               !model.isLive || node.children.reduce(0, { $0 + $1.size }) == node.size {
+                inner = Treemap.layout(model.shown(node), in: CGRect(
                     x: rect.minX + 3, y: rect.minY + MapTile.header,
-                    width: rect.width - 6, height: rect.height - MapTile.header - 3))
+                    width: rect.width - 6, height: rect.height - MapTile.header - 3), sorted: sorted)
             }
             top.framed = !inner.isEmpty
             out.append(top)
@@ -154,7 +163,7 @@ struct MapView: View {
     var body: some View {
         if let folder = model.current {
             GeometryReader { geo in
-                chart(cache.tiles(folder, model.version, geo.size))
+                chart(cache.tiles(folder, model, geo.size))
             }
             .padding(8)
         }

@@ -311,6 +311,33 @@ for event in feed.drain().events {
 check(dump(stepped) == finished && model.unfinished.isEmpty, "stepped tree differs")
 model.goHome()
 
+// Fixed order while live: an item keeps the place it got, later ones follow it,
+// small ones share one "Other". Size order returns at the end.
+let live = model.begin(volume, disk: DiskSpace(capacity: 100_000, used: 90_000))
+func arrive(_ name: String, _ size: Int64) -> FileNode {
+    let node = FileNode(name: name, isDirectory: false, size: size, parent: live)
+    step.found(live, [node])
+    model.apply(step)
+    return node
+}
+func order() -> [String] { model.shown(live).map(\.name) }
+_ = arrive("b", 200)
+_ = arrive("tiny", 1)
+_ = arrive("small", 2)
+check(order() == ["b", "Other"], "small items: \(order())")
+let c = arrive("c", 900)
+check(order() == ["b", "c", "Other"], "appended after earlier: \(order())")
+check(model.ranked(live).map(\.name) == ["b", "c"], "hue order")
+check(model.listed(live).map(\.name) == ["b", "c", "Other"], "list order")
+model.drill(into: model.shown(live).last!)
+_ = arrive("tinier", 1)
+check(model.current!.children.count == 3 && model.current!.size == 4, "open Other not kept current")
+step.finished(live, live.children)
+model.finish(step, unreadable: [:])
+check(order().first == c.name && !model.isLive, "not settled: \(order())")
+check(model.notInScan == 90_000 - live.size, "remainder differs from the disk's")
+model.goHome()
+
 // Bytes from below the live levels, until the folder's own children arrive.
 let top = emptyRoot(), folder = FileNode(name: "deep", isDirectory: true, parent: top)
 step.found(top, [folder])

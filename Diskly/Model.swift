@@ -602,6 +602,7 @@ final class AppModel {
         notInScan = nil
         disk = nil
         unfinished = []
+        orders = [:]
     }
 
     /// Root we hold a security-scoped access grant on (from the open panel), so
@@ -613,6 +614,45 @@ final class AppModel {
     /// can finish after its replacement has started, so cancellation alone is
     /// not enough to keep its completion handler from ending the new scan.
     private var scanGeneration = 0
+
+    /// Show the empty tree of a full scan of `url`; the scan's events fill it.
+    /// Apart from `scan`, so that checks can feed a scan by hand.
+    func begin(_ url: URL, disk: DiskSpace?) -> FileNode {
+        isScanning = true
+        scannedCount = 0
+        scannedBytes = 0
+        selected = nil
+        hovered = nil
+        marked.removeAll()
+        // Publish an empty root now so results show as they stream in.
+        let tree = FileNode(name: displayName(for: url),
+                            isDirectory: true, parent: nil, fixedURL: url)
+        root = tree
+        scanningNode = tree
+        unfinished = [tree.id]
+        orders = [:]
+        path = []
+        version += 1
+        unreadable = [:]
+        notInScan = nil
+        self.disk = disk
+        isRescanningFolder = false
+        return tree
+    }
+
+    /// The last events of a full scan are in: settle.
+    func finish(_ buffer: NodeBuffer, unreadable: [String: Int32]) {
+        guard let tree = root else { return }
+        apply(buffer)
+        self.unreadable = unreadable
+        if let gap = disk?.remainder(found: tree.size), gap > 0 {
+            notInScan = gap
+        }
+        isScanning = false
+        scanningNode = nil
+        orders = [:]       // settle: size order, final hues
+        version += 1
+    }
 
     private func scan(_ url: URL) {
         scanGeneration += 1
@@ -626,24 +666,7 @@ final class AppModel {
         accessedURL = beginGrantedAccess(for: url)
             ?? (url.startAccessingSecurityScopedResource() ? url : nil)
         rememberRecent(url)        // bookmark while access is active
-        isScanning = true
-        scannedCount = 0
-        scannedBytes = 0
-        selected = nil
-        hovered = nil
-        marked.removeAll()
-        // Publish an empty root now so results show as they stream in.
-        let tree = FileNode(name: displayName(for: url),
-                            isDirectory: true, parent: nil, fixedURL: url)
-        root = tree
-        scanningNode = tree
-        unfinished = [tree.id]
-        path = []
-        version += 1
-        unreadable = [:]
-        notInScan = nil
-        disk = DiskVolume.disk(at: url)
-        isRescanningFolder = false
+        let tree = begin(url, disk: DiskVolume.disk(at: url))
         let progress = ScanProgress()
         let buffer = NodeBuffer()
         let registry = DirRegistry(rootPath: url.path)
@@ -653,14 +676,7 @@ final class AppModel {
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
-                self.apply(buffer)   // final flush
-                self.unreadable = registry.unreadable
-                if let gap = self.disk?.remainder(found: tree.size), gap > 0 {
-                    self.notInScan = gap
-                }
-                self.isScanning = false
-                self.scanningNode = nil
-                self.version += 1
+                self.finish(buffer, unreadable: registry.unreadable)
             }
         }
         // Poll the counter on the main actor at ~10fps, and drain the events
@@ -712,6 +728,10 @@ final class AppModel {
         for node in touched.values { node.invalidate() }
         refreshAggregates()
         version += 1
+        // An open "Other" is filled by its parent's order.
+        if isLive {
+            for other in path where other.isAggregate { _ = order(of: other.parent!) }
+        }
     }
 
     /// Cancel an in-flight scan, keeping whatever was on screen before it.
@@ -721,6 +741,8 @@ final class AppModel {
         isScanning = false
         scanningNode = nil
         isRescanningFolder = false
+        orders = [:]
+        version += 1
         // Re-grant access to the still-displayed root (the cancelled scan may
         // have swapped the security scope to a different folder).
         accessedURL?.stopAccessingSecurityScopedResource()
@@ -828,6 +850,68 @@ final class AppModel {
         path = chain.reversed()
         selected = node
         hovered = nil
+    }
+
+    // MARK: Calm charts
+
+    /// A full scan is filling the tree on screen. A folder rescan is not live:
+    /// its old contents stay until the swap.
+    var isLive: Bool { isScanning && !isRescanningFolder }
+
+    /// While live, a folder's items keep the place they got when they first
+    /// became big enough to draw; the smaller ones are lumped into one "Other".
+    private struct Order {
+        var placed: [FileNode] = []
+        var ids: Set<ObjectIdentifier> = []
+        var other: FileNode?
+        var shown: [FileNode] = []
+        var version = -1
+    }
+
+    @ObservationIgnored private var orders: [ObjectIdentifier: Order] = [:]
+
+    private func order(of folder: FileNode) -> Order {
+        var order = orders[folder.id] ?? Order()
+        guard order.version != version else { return order }
+        // About half a degree of the folder's circle; on a disk, of the disk.
+        let whole = (folder === root ? disk?.capacity : nil) ?? folder.size
+        var rest: [FileNode] = []
+        for child in folder.sortedChildren where !order.ids.contains(child.id) {
+            if folder.isAggregate || child.size >= whole / 720 {
+                order.placed.append(child)
+                order.ids.insert(child.id)
+            } else {
+                rest.append(child)
+            }
+        }
+        if let other = order.other {
+            other.children = rest
+            other.aggregatedCount = rest.count
+            other.total()
+        } else if rest.count > 1 {
+            order.other = FileNode.aggregate(of: rest, parent: folder)
+        }
+        order.shown = order.placed + (rest.count > 1 ? [order.other!] : rest)
+        order.version = version
+        orders[folder.id] = order
+        return order
+    }
+
+    /// The items of `folder` as a chart draws them.
+    func shown(_ folder: FileNode) -> [FileNode] {
+        isLive ? order(of: folder).shown : folder.displayChildren
+    }
+
+    /// The items of `folder` as a list shows them.
+    func listed(_ folder: FileNode) -> [FileNode] {
+        guard isLive else { return folder.listedChildren }
+        return order(of: folder).shown
+            + folder.children.filter { $0.size == 0 && $0.isShared }.sorted { $0.name < $1.name }
+    }
+
+    /// The items that may carry a hue, in hue order.
+    func ranked(_ folder: FileNode) -> [FileNode] {
+        isLive ? order(of: folder).placed : folder.sortedChildren
     }
 
     // MARK: Largest files

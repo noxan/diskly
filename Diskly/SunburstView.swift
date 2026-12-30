@@ -38,12 +38,13 @@ private enum Sunburst {
     static let radii: [CGFloat] = [0.34, 0.61, 0.85, 1]
     static let smallest = 0.5 / 360
 
-    static func slices(of folder: FileNode) -> [Slice] {
+    static func slices(of folder: FileNode, _ model: AppModel) -> [Slice] {
         var out: [Slice] = []
-        let hues = Palette.indices(of: folder)
+        let hues = model.hues(folder)
         func add(_ node: FileNode, _ ring: Int, _ start: Double, _ span: Double, _ hue: Int?) {
-            let children = node.displayChildren
-            let total = Double(children.reduce(Int64(0)) { $0 + $1.size })
+            let children = model.shown(node)
+            // A folder still being scanned holds bytes not yet in any child.
+            let total = Double(max(node.size, children.reduce(Int64(0)) { $0 + $1.size }))
             guard total > 0 else { return }
             var at = start
             for child in children {
@@ -74,10 +75,10 @@ private final class SliceCache {
     private var key = ""
     private var slices: [Slice] = []
 
-    func slices(_ folder: FileNode, _ version: Int) -> (key: String, slices: [Slice]) {
-        let k = "\(folder.id)|\(version)"
+    func slices(_ folder: FileNode, _ model: AppModel) -> (key: String, slices: [Slice]) {
+        let k = "\(folder.id)|\(model.version)"
         if k != key {
-            slices = Sunburst.slices(of: folder)
+            slices = Sunburst.slices(of: folder, model)
             key = k
         }
         return (key, slices)
@@ -94,7 +95,7 @@ private struct SunburstChart: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let (key, slices) = cache.slices(folder, model.version)
+        let (key, slices) = cache.slices(folder, model)
         GeometryReader { geo in
             let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let radius = max(0, min(geo.size.width, geo.size.height) / 2)
@@ -166,9 +167,7 @@ private struct SunburstChart: View {
             + "Largest: \(largest). The list beside it has every item."
     }
 
-    private func size(of node: FileNode) -> String {
-        model.scanningNode === node ? model.scannedBytes.byteStringFixed : node.sizeText
-    }
+    private func size(of node: FileNode) -> String { model.sizeText(node) }
 
     private func highlighted(in slices: [Slice]) -> FileNode? {
         FileNode.standIn(for: model.selected, among: slices.map(\.node))
@@ -265,8 +264,8 @@ private struct Legend: View {
 
     var body: some View {
         let _ = model.version
-        let rows = folder.listedChildren
-        let hues = Palette.indices(of: folder)
+        let rows = model.listed(folder)
+        let hues = model.hues(folder)
         let highlighted = FileNode.standIn(for: model.selected, among: rows)
         List(selection: Binding(
             get: { highlighted?.id },
@@ -302,7 +301,7 @@ private struct Legend: View {
             return .handled
         }
         .nodeKeys(model) { highlighted }
-        .accessibilityLabel("Contents of \(folder.name), largest first")
+        .accessibilityLabel("Contents of \(folder.name)\(model.isLive ? "" : ", largest first")")
         .onAppear { focused = true }
     }
 }

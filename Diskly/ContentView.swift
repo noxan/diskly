@@ -50,8 +50,7 @@ struct ContentView: View {
 
     private var subtitle: String {
         guard let current = model.current else { return "" }
-        return model.scanningNode === current
-            ? model.scannedBytes.byteStringFixed : current.size.byteString
+        return model.sizeText(current)
     }
 }
 
@@ -264,7 +263,9 @@ private struct ScanView: View {
                         ContentUnavailableView("Empty folder", systemImage: "tray")
                     }
                 } else {
+                    // Nothing animates while the numbers move under it.
                     content.id(model.treeID)
+                        .transaction { if model.isScanning { $0.animation = nil } }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

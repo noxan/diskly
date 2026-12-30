@@ -72,9 +72,9 @@ enum Palette {
         return hues[index]
     }
 
-    /// Node → hue index for the children of `folder`.
-    static func indices(of folder: FileNode) -> [ObjectIdentifier: Int] {
-        Dictionary(uniqueKeysWithValues: folder.sortedChildren.prefix(hues.count)
+    /// Node → hue index for `nodes`, in order.
+    static func indices(of nodes: [FileNode]) -> [ObjectIdentifier: Int] {
+        Dictionary(uniqueKeysWithValues: nodes.prefix(hues.count)
             .enumerated().map { ($1.id, $0) })
     }
 
@@ -86,6 +86,16 @@ enum Palette {
         return Color(nsColor: NSColor(name: nil) {
             $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light)
         })
+    }
+}
+
+extension AppModel {
+    /// Node → hue index for the items of `folder`.
+    func hues(_ folder: FileNode) -> [ObjectIdentifier: Int] { Palette.indices(of: ranked(folder)) }
+
+    func sizeText(_ node: FileNode) -> String {
+        if isRescanningFolder && scanningNode === node { return scannedBytes.byteStringFixed }
+        return isLive && unfinished.contains(node.id) ? node.size.byteStringFixed : node.sizeText
     }
 }
 
