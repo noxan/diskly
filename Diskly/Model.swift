@@ -983,6 +983,8 @@ final class AppModel {
     /// Held while the tree is read off the main thread, and to mutate it.
     /// Internal so that checks can keep the reader out.
     let treeLock = NSLock()
+    /// For checks: called by the reader once it is done with the tree.
+    @ObservationIgnored var largestReadDone: (@Sendable () -> Void)?
     private var largestTask: Task<[FileNode], Never>?
 
     /// Every change to an already scanned tree goes through here: it stops the
@@ -1000,11 +1002,12 @@ final class AppModel {
         guard !isScanning else { return nil }
         let version = version, root = root
         largestTask?.cancel()
-        let lock = treeLock
+        let lock = treeLock, done = largestReadDone
         let task = Task.detached(priority: .userInitiated) {
+            defer { done?() }
             // Cancellation is checked under the lock, so a reader that lost the
             // race to a mutation reads nothing.
-            lock.withLock { folder.largestFiles(limit: 100) }
+            return lock.withLock { folder.largestFiles(limit: 100) }
         }
         largestTask = task
         let files = await task.value

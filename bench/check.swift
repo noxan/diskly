@@ -235,9 +235,13 @@ let departures: [(String, () -> Void)] = [
     ("a folder rescan of an ancestor", { model.rescan(child("a")) }),
     ("a full rescan", { model.rescan() }),
 ]
-// NSLock is not for async code; both ends here run on the main thread.
+// Locks and semaphores are not for async code, hence the functions. Blocking the
+// main thread on them is the point: the request can't resume meanwhile.
+let read = DispatchSemaphore(value: 0)
 func holdTree() { model.treeLock.lock() }
 func releaseTree() { model.treeLock.unlock() }
+func awaitRead() { read.wait() }
+model.largestReadDone = { [read] in read.signal() }
 for (what, leave) in departures {
     for readFirst in [false, true] {
         _ = await fullScan()
@@ -250,16 +254,19 @@ for (what, leave) in departures {
         while !asked { await Task.yield() }     // it has run up to its await
         if readFirst {
             releaseTree()
-            usleep(100_000)     // the read ends; the request can't resume until we suspend
+            awaitRead()
             leave()
         } else {
             leave()
             releaseTree()
+            awaitRead()
         }
         check(await inFlight.value == false, "largest files from before \(what), read first: \(readFirst)")
         await settle()
     }
 }
+
+model.largestReadDone = nil
 
 // After a folder rescan only nodes of the current tree are found, and views are
 // told to rebuild when it starts and when it swaps.
