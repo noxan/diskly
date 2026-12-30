@@ -860,15 +860,28 @@ final class AppModel {
         let missing = isLive || incomplete
         // A finished scan shows the same figure as the path bar.
         let rest = missing ? disk.remainder(found: folder.size) - trashed : notInScan ?? 0
-        return disk.reserved(
-            rest: rest, name: isLive ? "Not scanned yet" : incomplete ? "Not scanned" : "Not in scan",
-            trashed: trashed)
+        return [
+            ReservedSpace(kind: .unscanned,
+                          name: isLive ? "Not scanned yet" : incomplete ? "Not scanned" : "Not in scan",
+                          size: rest),
+            ReservedSpace(kind: .trashed, name: "Moved to Trash", size: trashed),
+            ReservedSpace(kind: .free, name: "Free space", size: disk.free),
+        ].filter { $0.size > 0 }
     }
 
     /// The circle or area of `folder`'s chart: its items fill 0..<`found`, the
     /// reserved parts follow.
-    func parts(of folder: FileNode) -> DiskSpace.Parts {
-        disk?.parts(scanned: folder.size, reserved: reserved(for: folder)) ?? (found: 1, reserved: [])
+    func parts(of folder: FileNode) -> (found: Double, reserved: [(space: ReservedSpace, from: Double, to: Double)]) {
+        let reserved = reserved(for: folder)
+        guard let disk, !reserved.isEmpty else { return (1, []) }
+        // Items are scaled to fit if the scan counts more than the disk uses.
+        let found = Double(disk.found(folder.size))
+        let whole = found + reserved.reduce(0) { $0 + Double($1.size) }
+        var at = found
+        return (found / whole, reserved.map { space in
+            defer { at += Double(space.size) }
+            return (space, at / whole, (at + Double(space.size)) / whole)
+        })
     }
 
     // MARK: Calm charts
@@ -1192,37 +1205,6 @@ struct ReservedSpace: Identifiable {
     let name: String
     let size: Int64
     var id: Kind { kind }
-}
-
-extension DiskSpace {
-    typealias Parts = (found: Double, reserved: [(space: ReservedSpace, from: Double, to: Double)])
-
-    /// What a chart reserves, with `rest` of the used space not found.
-    func reserved(rest: Int64, name: String, trashed: Int64 = 0) -> [ReservedSpace] {
-        [
-            ReservedSpace(kind: .unscanned, name: name, size: rest),
-            ReservedSpace(kind: .trashed, name: "Moved to Trash", size: trashed),
-            ReservedSpace(kind: .free, name: "Free space", size: free),
-        ].filter { $0.size > 0 }
-    }
-
-    /// Shares of the circle after `scanned` bytes of items.
-    func parts(scanned: Int64, reserved: [ReservedSpace]) -> Parts {
-        guard !reserved.isEmpty else { return (1, []) }
-        // Items are scaled to fit if the scan counts more than the disk uses.
-        let found = Double(found(scanned))
-        let whole = found + reserved.reduce(0) { $0 + Double($1.size) }
-        var at = found
-        return (found / whole, reserved.map { space in
-            defer { at += Double(space.size) }
-            return (space, at / whole, (at + Double(space.size)) / whole)
-        })
-    }
-
-    /// Home's ring: a scan of this disk before anything is found.
-    var unscanned: Parts {
-        parts(scanned: 0, reserved: reserved(rest: used, name: "Not scanned yet"))
-    }
 }
 
 /// A mounted volume, with capacity read straight from the filesystem (no scan

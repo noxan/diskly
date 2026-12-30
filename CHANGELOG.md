@@ -18,8 +18,8 @@
 - order and colours stay as they were when a scan ends
 - the sidebar is gone: a path bar at the bottom holds the breadcrumbs, scan progress and what the scan left out; the toolbar has Up (⌘[)
 - colours show which folder something belongs to instead of its file type
-- home screen looks like a scan before it starts: click the disk's ring to scan it, or pick a disk, your home folder or a folder in the list beside it; Clean Up sits below; Reclaimed stats are also on the Clean Up screen
-- disks and the home folder scan directly, without the folder picker; recent folders moved to File > Open Recent
+- simpler home screen: Scan for each disk, Choose Other for any folder, and Clean Up; Reclaimed stats are also on the Clean Up screen
+- disks scan directly, without the folder picker; recent folders moved to File > Open Recent
 - the toolbar and path bar stay put on every screen
 - disk rows on the home screen count purgeable space as used, matching what scans are compared against
 
