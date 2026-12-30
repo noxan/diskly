@@ -421,19 +421,20 @@ private struct ScanView: View {
     let mode: ViewMode
 
     var body: some View {
-        Group {
-            if let current = model.current, current.children.isEmpty {
-                if model.isScanning {
-                    ProgressView("Scanning…")
+        // Stacked, not inset: lists would otherwise scroll under the bars.
+        VStack(spacing: 0) {
+            Group {
+                if let current = model.current, current.children.isEmpty {
+                    if model.isScanning {
+                        ProgressView("Scanning…")
+                    } else {
+                        ContentUnavailableView("Empty folder", systemImage: "tray")
+                    }
                 } else {
-                    ContentUnavailableView("Empty folder", systemImage: "tray")
+                    content
                 }
-            } else {
-                content
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             VStack(spacing: 0) {
                 if !model.marked.isEmpty {
                     Divider()
@@ -451,7 +452,7 @@ private struct ScanView: View {
         case .sunburst: SunburstView(model: model)
         case .columns: ColumnsView(model: model)
         case .map: MapView(model: model)
-        default: EmptyView()
+        case .largest: LargestFilesView(model: model)
         }
     }
 }
