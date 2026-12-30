@@ -295,6 +295,12 @@ _ = await fullScan()
 check(dump(model.root!) == finished, "live tree differs from a finished scan")
 check(model.unfinished.isEmpty, "folders left unfinished")
 
+// Clean Up measures a folder with the same call, keeping only the byte counter.
+let counter = ScanProgress()
+await Scanner.scanStreaming(volume, parent: emptyRoot(), progress: counter)
+check(counter.bytes == model.root!.size && counter.bytes > 0,
+      "cleanup size \(counter.bytes), full scan \(model.root!.size)")
+
 // The same, one event at a time: every state in between is consistent.
 model.goHome()
 let stepped = emptyRoot(), feed = NodeBuffer(), step = NodeBuffer()
