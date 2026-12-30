@@ -89,7 +89,7 @@ right-click Diskly in Applications → **Open** → **Open** in the prompt, or g
   - **Largest Files**: the 100 biggest files below the current folder.
 - **Navigate** — click a folder in the sunburst or its list (double-click in Columns
   and Map) or press Return; the chart's centre or ⌘[ goes up, and Home goes back to
-  the start screen.
+  the home screen.
   Space previews, Delete marks.
 - **Mark & clean** — stage items for deletion (shown in red), review the total, then
   Move to Trash together.
