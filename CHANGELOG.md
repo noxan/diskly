@@ -6,6 +6,7 @@
 - `diskly` command-line tool, bundled in Diskly.app (or `make cli`): size breakdown with bar chart or JSON, for shells and agents; see `diskly --help`
 - cleanup targets for Ardia and Zen browser caches, Codex runtimes, and the Photos search index (Photos must be quit)
 - Home button in the toolbar, back to the start screen
+- sunburst: an animated zoom into and out of folders (a short cross-fade with Reduce Motion)
 - four ways to look at a scan, picked in the toolbar, the View menu or with ⌘1–4: Sunburst (default, with a list beside it), a two-level Map, Columns and Largest Files
 - live preview of a running scan: folders fill in as they are walked, with fixed order and colours, and a whole disk shows its not yet scanned and free space from the start (Move to Trash waits for the scan to finish)
 - "Shared" rows for folders and files whose data is counted elsewhere

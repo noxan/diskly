@@ -29,14 +29,14 @@ struct SunburstView: View {
 
 // MARK: - Geometry
 
-private struct Slice {
+struct Slice {
     let node: FileNode
     let ring: Int               // 0 = innermost
     let start, end: Double      // turns, clockwise from the top
     let hue: Int?
 }
 
-private enum Sunburst {
+enum Sunburst {
     /// Outer radius of the hole and of each ring, as a share of the radius.
     static let radii: [CGFloat] = [0.34, 0.61, 0.85, 1]
     static let smallest = 0.5 / 360
@@ -48,15 +48,8 @@ private enum Sunburst {
         var out: [Slice] = []
         let hues = model.hues(folder)
         func add(_ node: FileNode, _ ring: Int, _ start: Double, _ span: Double, _ hue: Int?) {
-            let children = model.shown(node)
-            // A folder still being scanned holds bytes not yet in any child.
-            let total = Double(max(node.size, children.reduce(Int64(0)) { $0 + $1.size }))
-            guard total > 0 else { return }
-            var at = start
-            for child in children {
-                let share = Double(child.size) / total * span
-                defer { at += share }
-                guard share >= smallest else { continue }
+            eachSpan(of: node, start, span, model) { child, at, share in
+                guard share >= smallest else { return }
                 let hue = ring == 0 ? hues[child.id] : hue
                 out.append(Slice(node: child, ring: ring, start: at, end: at + share, hue: hue))
                 if ring < 2, child.isDirectory { add(child, ring + 1, at, share, hue) }
@@ -66,13 +59,98 @@ private enum Sunburst {
         return out
     }
 
-    static func path(_ slice: Slice, center: CGPoint, radius: CGFloat) -> Path {
-        path(ring: slice.ring, from: slice.start, to: slice.end, center: center, radius: radius)
+    /// The children of `node`, each with its part of `span` turns from `start`.
+    private static func eachSpan(of node: FileNode, _ start: Double, _ span: Double, _ model: AppModel,
+                                 _ body: (FileNode, Double, Double) -> Void) {
+        let children = model.shown(node)
+        // A folder still being scanned holds bytes not yet in any child.
+        let total = Double(max(node.size, children.reduce(Int64(0)) { $0 + $1.size }))
+        guard total > 0 else { return }
+        var at = start
+        for child in children {
+            let share = Double(child.size) / total * span
+            body(child, at, share)
+            at += share
+        }
     }
 
-    static func path(ring: Int, from start: Double, to end: Double,
+    /// Where `node`, any number of levels below `folder`, lies in its chart,
+    /// however thin. Nil if it isn't below or takes no room.
+    static func slot(of node: FileNode, in folder: FileNode, _ model: AppModel) -> Slot? {
+        var at = folder, ring = -1, start = 0.0, span = model.parts(of: folder).found
+        while at !== node {
+            let shown = model.shown(at)
+            guard let next = shown.first(where: { $0 === node })
+                    ?? FileNode.standIn(for: node, among: shown) else { return nil }
+            var found: (start: Double, span: Double)?
+            eachSpan(of: at, start, span, model) { child, from, share in
+                if child === next { found = (from, share) }
+            }
+            guard let found else { return nil }
+            (start, span) = found
+            at = next
+            ring += 1
+        }
+        return span > 0 ? Slot(ring: ring, start: start, end: start + span) : nil
+    }
+
+    /// The segments of a chart at rest, in drawing order.
+    static func arcs(_ slices: [Slice], _ reserved: [(space: ReservedSpace, from: Double, to: Double)],
+                     marked: Set<ObjectIdentifier>, _ environment: EnvironmentValues) -> [Arc] {
+        func arc(_ key: ArcKey, _ slot: Slot, _ color: Color) -> Arc {
+            Arc(key: key, slot: slot, look: Look(slot, color: color.resolve(in: environment)))
+        }
+        return reserved.map {
+            arc(.space($0.space.kind), Slot(ring: 0, start: $0.from, end: $0.to),
+                Palette.color($0.space.kind))
+        } + slices.map {
+            let color = $0.node.isWithin(marked) ? Color.red : Palette.color($0.hue)
+            return arc(.node($0.node.id), Slot(ring: $0.ring, start: $0.start, end: $0.end),
+                       color.opacity(Double(Look.opacity($0.ring))))
+        }
+    }
+
+    /// From what is on screen (`current`) to the chart of `new`. With
+    /// `reduceMotion` or unrelated folders it only cross-fades.
+    static func zoom(from current: [Arc], of old: FileNode, to arcs: [Arc], of new: FileNode,
+                     _ model: AppModel, reduceMotion: Bool) -> Zoom {
+        var lens: Lens?, goingIn = true
+        if !reduceMotion {
+            var slot = slot(of: new, in: old, model)
+            if slot == nil {
+                slot = self.slot(of: old, in: new, model)
+                goingIn = false
+            }
+            lens = slot.map { Lens(start: $0.start, span: $0.end - $0.start, levels: $0.ring + 1) }
+        }
+        return Zoom(from: current, to: arcs, lens: lens, goingIn: goingIn,
+                    inner: .node((goingIn ? new : old).id), duration: reduceMotion ? 0.15 : 0.3)
+    }
+
+    static func draw(_ arcs: [Arc], in context: GraphicsContext, size: CGSize) {
+        var ctx = context
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let radius = radius(in: size)
+        let background = GraphicsContext.Shading.color(Color(nsColor: .windowBackgroundColor))
+        for look in arcs.map(\.look)
+        where look.alpha > 0 && look.outer > look.inner && look.end > look.start {
+            let path = path(inner: look.inner, outer: look.outer, from: look.start, to: look.end,
+                            center: center, radius: radius)
+            ctx.opacity = look.alpha
+            ctx.fill(path, with: .color(Color(look.color)))
+            ctx.stroke(path, with: background, lineWidth: look.line)
+        }
+    }
+
+    static func path(_ slice: Slice, center: CGPoint, radius: CGFloat) -> Path {
+        path(inner: radii[slice.ring], outer: radii[slice.ring + 1], from: slice.start, to: slice.end,
+             center: center, radius: radius)
+    }
+
+    /// `inner` and `outer` are shares of the radius, `from` and `to` turns.
+    static func path(inner: CGFloat, outer: CGFloat, from start: Double, to end: Double,
                      center: CGPoint, radius: CGFloat) -> Path {
-        let inner = radius * radii[ring], outer = radius * radii[ring + 1]
+        let inner = radius * inner, outer = radius * outer
         let from = Angle.degrees(start * 360 - 90), to = Angle.degrees(end * 360 - 90)
         var path = Path()
         path.addArc(center: center, radius: outer, startAngle: from, endAngle: to, clockwise: false)
@@ -85,12 +163,32 @@ private enum Sunburst {
 private final class SliceCache {
     private var key = ""
     private var slices: [Slice] = []
+    private var folder: FileNode?
+    private var version = 0
+    var zoom: Zoom?
 
-    func slices(_ folder: FileNode, _ model: AppModel) -> (key: String, slices: [Slice]) {
+    func slices(_ folder: FileNode, _ model: AppModel, reduceMotion: Bool,
+                _ environment: EnvironmentValues) -> (key: String, slices: [Slice]) {
         let k = "\(folder.id)|\(model.version)"
         if k != key {
-            slices = Sunburst.slices(of: folder, model, found: model.parts(of: folder).found)
+            let new = Sunburst.slices(of: folder, model, found: model.parts(of: folder).found)
+            // After a change to the tree the old nodes may be gone: don't touch them.
+            if version != model.version || model.isScanning {
+                zoom = nil
+            } else if let old = self.folder, old !== folder {
+                let marked = Set(model.marked.keys)
+                func arcs(_ slices: [Slice], _ folder: FileNode) -> [Arc] {
+                    Sunburst.arcs(slices, model.parts(of: folder).reserved, marked: marked, environment)
+                }
+                let current = zoom.map { $0.arcs(at: $0.progress).filter { $0.look.alpha > 0 } }
+                zoom = Sunburst.zoom(from: current ?? arcs(slices, old), of: old,
+                                     to: arcs(new, folder), of: folder,
+                                     model, reduceMotion: reduceMotion)
+            }
+            slices = new
             key = k
+            self.folder = folder
+            version = model.version
         }
         return (key, slices)
     }
@@ -106,20 +204,39 @@ private struct SunburstChart: View {
     @State private var cache = SliceCache()
     @State private var clearing: Task<Void, Never>?
     @State private var overCentre = false
+    @State private var zoomsEnded = 0      // only to redraw when one ends
+    @Environment(\.self) private var environment
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let (key, slices) = cache.slices(folder, model)
+        let (key, slices) = cache.slices(folder, model, reduceMotion: reduceMotion, environment)
+        let zoom = cache.zoom
+        let _ = zoomsEnded
         GeometryReader { geo in
             let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let radius = Sunburst.radius(in: geo.size)
-            let hovered = slices.first { $0.node === model.hovered }
+            let hovered = zoom == nil ? slices.first { $0.node === model.hovered } : nil
 
             ZStack {
                 ZStack {
-                    SunburstCanvas(key: key, slices: slices,
-                                   reserved: model.parts(of: folder).reserved,
-                                   markedIDs: Set(model.marked.keys))
-                        .equatable()
+                    if let zoom {
+                        TimelineView(.animation) { timeline in
+                            let t = zoom.advance(to: timeline.date)
+                            let arcs = zoom.arcs(at: t)
+                            Canvas { ctx, size in Sunburst.draw(arcs, in: ctx, size: size) }
+                                .onChange(of: t >= 1) { _, done in
+                                    guard done, cache.zoom === zoom else { return }
+                                    cache.zoom = nil
+                                    zoomsEnded += 1
+                                }
+                        }
+                        .id(ObjectIdentifier(zoom))
+                    } else {
+                        SunburstCanvas(key: key, slices: slices,
+                                       reserved: model.parts(of: folder).reserved,
+                                       markedIDs: Set(model.marked.keys))
+                            .equatable()
+                    }
                     // Hover is one overlaid shape; the canvas does not redraw.
                     if let hovered {
                         Sunburst.path(hovered, center: center, radius: radius)
@@ -131,12 +248,14 @@ private struct SunburstChart: View {
                 .gesture(SpatialTapGesture().onEnded { tap in
                     focusList()
                     // The second click of a double must not open a second level.
-                    if !NSApp.isRepeatClick, let slice = hit(slices, tap.location, center, radius) {
-                        click(slice)
+                    if !NSApp.isRepeatClick,
+                       let slice = target(slices, tap.location, center, radius) {
+                        click(slice, in: slices)
                     }
                 })
                 .onContinuousHover { phase in
-                    if case .active(let p) = phase { hover(hit(slices, p, center, radius)?.node) }
+                    // Nothing holds still under the pointer during a zoom.
+                    if case .active(let p) = phase, cache.zoom == nil { hover(hit(slices, p, center, radius)?.node) }
                     else { hover(nil) }
                 }
                 .contextMenu {
@@ -145,6 +264,8 @@ private struct SunburstChart: View {
                 .accessibilityElement()
                 .accessibilityLabel(summary)
                 centre(diameter: radius * Sunburst.radii[0] * 2)
+                    .animation(model.isScanning ? nil : .easeInOut(duration: reduceMotion ? 0.15 : 0.3),
+                               value: folder.id)
             }
             // By distance, not on the button: a hover area there is its square,
             // which would take the ring's hover at the corners.
@@ -159,8 +280,8 @@ private struct SunburstChart: View {
     }
 
     /// The current folder. Below the top level it is also the way up.
-    @ViewBuilder private func centre(diameter: CGFloat) -> some View {
-        let info = VStack(spacing: 2) {
+    private func centre(diameter: CGFloat) -> some View {
+        let text = VStack(spacing: 2) {
             Text(model.sizeText(folder)).font(.title.weight(.bold)).monospacedDigit()
             Text(folder.title).foregroundStyle(.secondary)
                 .lineLimit(2).multilineTextAlignment(.center)
@@ -171,33 +292,37 @@ private struct SunburstChart: View {
         }
         .minimumScaleFactor(0.5)
         .frame(width: diameter * 0.8)
-
-        if let parent = model.breadcrumbs.dropLast().last {
-            let up = "Up to \(parent.name)"
-            Button {
-                overCentre = false
-                model.goUp()
-                model.selected = nil
-                focusList()
-            } label: {
-                // Over the text, taking no room: name and size never move.
-                info.overlay(alignment: .top) {
-                    // Opacity, not `if`: that would drop the alignment guide.
-                    Image(systemName: "arrow.up").font(.title.weight(.bold))
-                        .alignmentGuide(.top) { $0[.bottom] + 2 }
-                        .opacity(overCentre ? 1 : 0)
-                        .accessibilityHidden(true)
-                }
-                .frame(width: diameter, height: diameter)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(up)
-            .accessibilityLabel(up)
-        } else {
-            // Already in the chart's summary.
-            info.allowsHitTesting(false).accessibilityHidden(true)
+        let info = ZStack {
+            text.id(folder.id)
+                .transition(.modifier(active: TextSwap(shown: 0), identity: TextSwap(shown: 1)))
         }
+        let parent = model.breadcrumbs.dropLast().last
+        let up = "Up to \(parent?.name ?? "")"
+        // One button on every level, so that it takes clicks during a zoom.
+        return Button {
+            overCentre = false
+            model.goUp()
+            model.selected = nil
+            focusList()
+        } label: {
+            // Over the text, taking no room: name and size never move.
+            info.overlay(alignment: .top) {
+                // Opacity, not `if`: that would drop the alignment guide.
+                Image(systemName: "arrow.up").font(.title.weight(.bold))
+                    .alignmentGuide(.top) { $0[.bottom] + 2 }
+                    .opacity(overCentre ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .frame(width: diameter, height: diameter)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(up)
+        .accessibilityLabel(up)
+        // At the top there is no way up, and the chart's summary has the text.
+        .focusable(parent != nil, interactions: .activate)
+        .allowsHitTesting(parent != nil)
+        .accessibilityHidden(parent == nil)
     }
 
     /// Leaving a segment counts a moment later, so that the side panel doesn't
@@ -219,10 +344,38 @@ private struct SunburstChart: View {
 
     /// A folder opens. A file in the inner ring is selected in the list; a
     /// deeper one is shown in its own folder.
-    private func click(_ slice: Slice) {
+    private func click(_ slice: Slice, in slices: [Slice]) {
         if slice.node.canOpen { model.drill(into: slice.node) }
-        else if slice.ring == 0 { model.selected = slice.node }
-        else { model.showInEnclosingFolder(slice.node) }
+        // By the current chart: `slice` may come from a folder above.
+        else if slices.contains(where: { $0.node === slice.node && $0.ring == 0 }) {
+            model.selected = slice.node
+        } else { model.showInEnclosingFolder(slice.node) }
+    }
+
+    /// What a click at `p` means. During a zoom that is the segment seen there.
+    private func target(_ slices: [Slice], _ p: CGPoint, _ center: CGPoint,
+                        _ radius: CGFloat) -> Slice? {
+        if let zoom = cache.zoom {
+            let r = distance(p, center) / radius, turn = turn(p, center)
+            let seen = zoom.arcs(at: zoom.progress).last {
+                let l = $0.look
+                return l.alpha > 0 && r >= l.inner && r < l.outer && turn >= l.start && turn < l.end
+            }
+            if case .node(let id) = seen?.key {
+                if let slice = slices.first(where: { $0.node.id == id }) { return slice }
+                for above in model.breadcrumbs.reversed() {
+                    let found = model.parts(of: above).found
+                    if let slice = Sunburst.slices(of: above, model, found: found)
+                        .first(where: { $0.node.id == id }) { return slice }
+                }
+            }
+        }
+        return hit(slices, p, center, radius)
+    }
+
+    private func turn(_ p: CGPoint, _ center: CGPoint) -> Double {
+        let turn = atan2(p.x - center.x, center.y - p.y) / (2 * .pi)
+        return turn < 0 ? turn + 1 : turn
     }
 
     private var summary: String {
@@ -241,8 +394,7 @@ private struct SunburstChart: View {
         guard let ring = (0..<3).first(where: {
             r >= Sunburst.radii[$0] && r < Sunburst.radii[$0 + 1]
         }) else { return nil }
-        var turn = atan2(p.x - center.x, center.y - p.y) / (2 * .pi)
-        if turn < 0 { turn += 1 }
+        let turn = turn(p, center)
         return slices.first { $0.ring == ring && turn >= $0.start && turn < $0.end }
     }
 }
@@ -254,6 +406,17 @@ extension NSApplication {
               event.type == .leftMouseDown || event.type == .leftMouseUp else { return false }
         return event.clickCount > 1
     }
+}
+
+/// The old text is gone before the new one comes: both at once are unreadable.
+private struct TextSwap: ViewModifier, Animatable {
+    var shown: Double
+    var animatableData: Double {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func body(content: Content) -> some View { content.opacity(max(0, shown * 2 - 1)) }
 }
 
 /// The rings. Equatable so hovering never redraws them.
@@ -269,22 +432,8 @@ private struct SunburstCanvas: View, Equatable {
 
     var body: some View {
         Canvas { ctx, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = Sunburst.radius(in: size)
-            let background = GraphicsContext.Shading.color(Color(nsColor: .windowBackgroundColor))
-            for part in reserved {
-                let path = Sunburst.path(ring: 0, from: part.from, to: part.to,
-                                         center: center, radius: radius)
-                ctx.fill(path, with: .color(Palette.color(part.space.kind)))
-                ctx.stroke(path, with: background, lineWidth: 1.5)
-            }
-            for slice in slices {
-                let path = Sunburst.path(slice, center: center, radius: radius)
-                let marked = slice.node.isWithin(markedIDs)
-                let color = marked ? Color.red : Palette.color(slice.hue)
-                ctx.fill(path, with: .color(color.opacity([1, 0.55, 0.3][slice.ring])))
-                ctx.stroke(path, with: background, lineWidth: slice.ring == 0 ? 1.5 : 2)
-            }
+            Sunburst.draw(Sunburst.arcs(slices, reserved, marked: markedIDs, ctx.environment),
+                          in: ctx, size: size)
         }
     }
 }
