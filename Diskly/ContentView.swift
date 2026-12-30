@@ -297,6 +297,7 @@ private struct CleanupBar: View {
     @Bindable var model: AppModel
 
     var body: some View {
+        let _ = model.version       // marked folders grow during a scan
         HStack(spacing: 12) {
             Image(systemName: "trash.circle.fill")
                 .foregroundStyle(.red)

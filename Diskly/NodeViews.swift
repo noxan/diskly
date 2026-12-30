@@ -153,8 +153,23 @@ struct LegendDot: View {
 struct NodeRow<Icon: View>: View {
     let node: FileNode
     let marked: Bool
-    var chevron = false
-    @ViewBuilder let icon: Icon
+    let chevron: Bool
+    let icon: Icon
+    // Copied out of the node: a scan changes a node in place, and a row given
+    // only the reference would not be redrawn.
+    private let title: String
+    private let size: String
+    private let canOpen: Bool
+
+    init(node: FileNode, marked: Bool, chevron: Bool = false, @ViewBuilder icon: () -> Icon) {
+        self.node = node
+        self.marked = marked
+        self.chevron = chevron
+        self.icon = icon()
+        title = node.title
+        size = node.sizeText
+        canOpen = node.canOpen
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -164,11 +179,11 @@ struct NodeRow<Icon: View>: View {
             }
             .frame(width: 16)
             .accessibilityHidden(true)
-            Text(node.title)
+            Text(title)
                 .lineLimit(1).truncationMode(.middle)
                 .strikethrough(marked)
             Spacer(minLength: 8)
-            Text(node.sizeText)
+            Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .layoutPriority(1)
@@ -176,7 +191,7 @@ struct NodeRow<Icon: View>: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
-                    .opacity(node.canOpen ? 1 : 0)
+                    .opacity(canOpen ? 1 : 0)
                     .accessibilityHidden(true)
             }
         }
