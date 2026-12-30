@@ -290,7 +290,7 @@ private struct PathBar: View {
                         .truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
-                .disabled(isLast)
+                .allowsHitTesting(!isLast)
             }
             Spacer(minLength: 8)
             if model.isScanning {
@@ -447,6 +447,13 @@ private struct ScanView: View {
     }
 
     @ViewBuilder private var content: some View {
+        switch mode {
+        case .sunburst: SunburstView(model: model)
+        default: treemap
+        }
+    }
+
+    @ViewBuilder private var treemap: some View {
         @Bindable var model = model
         if let current = model.current {
             TreemapView(node: current,
