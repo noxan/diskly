@@ -8,7 +8,7 @@
 import SwiftUI
 
 enum ViewMode: String, CaseIterable, Identifiable {
-    case sunburst, columns, map, largest
+    case sunburst, map, columns, largest   // the order shown everywhere
     var id: Self { self }
 
     static let key = "viewMode"
@@ -34,11 +34,13 @@ enum ViewMode: String, CaseIterable, Identifiable {
     var shortcut: KeyEquivalent {
         switch self {
         case .sunburst: "1"
-        case .columns: "2"
-        case .map: "3"
+        case .columns: "3"
+        case .map: "2"
         case .largest: "4"
         }
     }
+
+    var help: String { "\(title) (⌘\(shortcut.character))" }
 }
 
 /// View menu entries, Cmd-1...4.
@@ -58,8 +60,8 @@ struct ViewModeCommands: Commands {
 
 // MARK: - Colours
 
-/// Sunburst and Map: the six largest children of the current folder get a hue,
-/// in order; everything else is grey.
+/// Sunburst and Map: a child of the current folder has the hue of its place, six
+/// in turn; "Other" and what is lumped into it are grey.
 enum Palette {
     private static let hues: [Color] = [
         (0x257de0, 0x338ced), (0xf47230, 0xe76624), (0x00b894, 0x00a888),

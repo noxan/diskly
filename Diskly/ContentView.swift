@@ -30,6 +30,8 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: model.previewing)
+        // The chart and the list beside it stay whole.
+        .frame(minWidth: 800, minHeight: 520)
         .toolbar {
             Toolbar(model: model, mode: $mode, showingCleanup: $showingCleanup)
         }
@@ -62,6 +64,12 @@ private struct Toolbar: ToolbarContent {
     @Binding var showingCleanup: Bool
 
     var body: some ToolbarContent {
+        if !showingCleanup && model.root != nil {
+            ToolbarItem(placement: .navigation) {
+                Button { model.goHome() } label: { Label("Home", systemImage: "house") }
+                    .help("Back to the start screen")
+            }
+        }
         if showingCleanup || model.root != nil {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -77,14 +85,14 @@ private struct Toolbar: ToolbarContent {
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: $mode) {
                     ForEach(ViewMode.allCases) { m in
-                        Label(m.title, systemImage: m.icon)
-                            .labelStyle(.iconOnly)
-                            .help(m.title)
+                        // AppKit reads a segment's name off its image, nothing else.
+                        Image(nsImage: NSImage(systemSymbolName: m.icon,
+                                               accessibilityDescription: m.title)!)
+                            .help(m.help)
                             .tag(m)
                     }
                 }
                 .pickerStyle(.segmented)
-                .help("View: Sunburst, Columns, Map, Largest Files (⌘1–4)")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.rescan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }

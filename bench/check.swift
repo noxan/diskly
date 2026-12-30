@@ -389,26 +389,60 @@ _ = arrive("tinier", 1)
 check(model.current!.children.count == 3 && model.current!.size == 4, "open Other not kept current")
 step.finished(live, live.children)
 model.finish(step, unreadable: [:])
-check(order().first == c.name && !model.isLive, "not settled: \(order())")
+check(order() == ["b", "c", "Other"] && !model.isLive, "order lost at the end: \(order())")
 check(model.notInScan == 90_000 - live.size, "remainder differs from the disk's")
 model.goHome()
 
-// Tiny items first, a big one last: it takes the slot of the smallest tiny one.
-// The others keep theirs.
+// Six hues in turn, by place. A big item arriving late takes the next one and
+// no other item changes.
 let late = model.begin(volume, disk: nil)
-for (name, size): (String, Int64) in [("t1", 9), ("t2", 3), ("mid", 4000), ("t3", 5), ("t4", 6), ("t5", 7), ("waiting", 8)] {
-    step.found(late, [FileNode(name: name, isDirectory: false, size: size, parent: late)])
+func add(_ folder: FileNode, _ name: String, _ size: Int64, isDirectory: Bool = false) -> FileNode {
+    let node = FileNode(name: name, isDirectory: isDirectory, size: size, parent: folder)
+    step.found(folder, [node])
     model.apply(step)
+    return node
+}
+for (name, size): (String, Int64) in [("t1", 9), ("t2", 3), ("mid", 4000), ("t3", 500), ("t4", 600), ("t5", 700), ("t6", 800), ("t7", 900)] {
+    _ = add(late, name, size)
     _ = model.shown(late)
 }
 let held = hued()
-check(held.count == 6 && held["waiting"] == nil, "first six: \(held)")
-step.found(late, [FileNode(name: "big", isDirectory: false, size: 100_000, parent: late)])
-model.apply(step)
+check(held.count == 8 && held["t6"] == 0 && held["t7"] == 1, "hues by place: \(held)")
+_ = add(late, "big", 100_000)
 var expected = held
-expected["big"] = expected.removeValue(forKey: "t2")
+expected["big"] = 2
 check(hued() == expected, "late big item: \(hued()), before \(held)")
 model.goHome()
+
+// The order and the hues on screen survive the end of the scan, a cancel and
+// drilling in and out.
+struct Look: Equatable { let shown, listed: [ObjectIdentifier]; let hues: [ObjectIdentifier: Int] }
+func look(_ folders: [FileNode]) -> [Look] {
+    folders.map { Look(shown: model.shown($0).map(\.id), listed: model.listed($0).map(\.id), hues: model.hues($0)) }
+}
+/// Arrival order differs from size order in all three folders.
+func liveTree() -> [FileNode] {
+    let top = model.begin(volume, disk: nil)
+    let first = add(top, "first", 0, isDirectory: true), second = add(top, "second", 0, isDirectory: true)
+    _ = add(top, "file", 50)
+    for folder in [first, second] {
+        _ = add(folder, "small", 10)
+        _ = add(folder, "large", 1000)
+    }
+    return [top, first, second]
+}
+for cancel in [false, true] {
+    let folders = liveTree(), before = look(folders)
+    check(model.shown(folders[0]).map(\.name) == ["first", "second", "file"], "live order")
+    if cancel { model.cancelScan() } else { model.finish(step, unreadable: [:]) }
+    check(look(folders) == before, "order or hues changed at the end, cancel: \(cancel)")
+    model.drill(into: folders[1])
+    check(look(folders) == before, "order or hues changed by drilling in")
+    model.goUp()
+    check(look(folders) == before, "order or hues changed by drilling out")
+    check(model.listed(folders[1], kept: false).map(\.name) == ["large", "small"], "a new list is by size")
+    model.goHome()
+}
 
 // Bytes from below the live levels, until the folder's own children arrive.
 let top = emptyRoot(), folder = FileNode(name: "deep", isDirectory: true, parent: top)
@@ -471,6 +505,43 @@ for sizes: [Int64] in [[4, 6, 4], [6, 4, 4], [4, 4, 6]] {
 }
 for links: [UInt64] in [[2, 0], [0, 2], [2, 2, 0], [0, 2, 2]] {
     check(charge(links.map { (4, $0) }) == 4, "hardlinked clone in order \(links)")
+}
+
+// Orders let go of what a folder rescan or a trash removes, before it is freed:
+// their nodes' parents are unowned.
+func attachedItems(_ folders: [FileNode]) -> Bool {
+    folders.allSatisfy { folder in
+        (model.shown(folder) + model.listed(folder)).allSatisfy { item in
+            item.isAggregate ? item.children.allSatisfy(folder.children.contains) : folder.children.contains(item)
+        } && model.listed(folder).allSatisfy(attached)
+    }
+}
+try reset(["p/x/y", "q"])
+for (path, mib) in [("p/x/y/f", 2), ("p/x/g", 1), ("p/h", 1), ("q/i", 1), ("j", 1)] { try write(path, mib: mib) }
+for trash in [false, true] {
+    // Fed by hand: a scan this small is over before anything is drawn.
+    let top = model.begin(volume, disk: nil)
+    let p = add(top, "p", 0, isDirectory: true), x = add(p, "x", 0, isDirectory: true)
+    let y = add(x, "y", 0, isDirectory: true)
+    _ = add(y, "f", 2 << 20); _ = add(x, "g", 1 << 20); _ = add(p, "h", 1 << 20)
+    _ = add(top, "j", 1 << 20)
+    _ = look([top, p, x, y])
+    model.finish(step, unreadable: [:])
+    if trash {
+        model.toggleMark(x)
+        model.cleanMarked()
+        check(model.lastError == nil, model.lastError ?? "")
+        check(attachedItems([top, p]), "orders after trash")
+        check(model.listed(p).map(\.name) == ["h"], "trashed item still listed")
+        check(!model.isOrdered(x) && !model.isOrdered(y), "order of a trashed folder kept")
+    } else {
+        model.rescan(p)
+        await settle()
+        check(attachedItems([top, child("p")]), "orders after a folder rescan")
+        check(model.isOrdered(top), "the parent lost its order")
+        check(!model.isOrdered(child("p")), "order of the rescanned folder kept")
+    }
+    model.goHome()
 }
 
 print("ok: cancelled scan, folder rescan, trash, hardlinks, clones, id reuse, crash, shared, largest, nested marks")
