@@ -295,13 +295,17 @@ private struct Legend: View {
                 set: { id in model.selected = rows.first { $0.id == id } }
             )) {
                 ForEach(rows) { node in
-                    NodeRow(node: node, marked: model.isDoomed(node)) {
-                        if node.isSharedOnly {
-                            Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
-                        } else {
-                            LegendDot(color: Palette.color(hues[node.id]))
+                    Button { click(node) } label: {
+                        NodeRow(node: node, marked: model.isDoomed(node)) {
+                            if node.isSharedOnly {
+                                Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
+                            } else {
+                                LegendDot(color: Palette.color(hues[node.id]))
+                            }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .listRowSeparator(.hidden)
                 }
             }
@@ -310,10 +314,13 @@ private struct Legend: View {
                 if let node = rows.first(where: { ids.contains($0.id) }) {
                     nodeContextMenu(model, node)
                 }
-            } primaryAction: { ids in
-                if let node = rows.first(where: { ids.contains($0.id) }) { model.drill(into: node) }
             }
             .focused(focused)
+            // The last input wins: keys act on the hovered item until an arrow.
+            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { _ in
+                model.hovered = nil
+                return .ignored
+            }
             .onKeyPress(.return) {
                 if let highlighted { model.drill(into: highlighted) }
                 return .handled
@@ -323,7 +330,7 @@ private struct Legend: View {
                 if let highlighted { model.drill(into: highlighted) }
                 return .handled
             }
-            .nodeKeys(model) { highlighted }
+            .nodeKeys(model) { model.hovered ?? highlighted }
             .accessibilityLabel("Contents of \(folder.name)\(model.isOrdered(folder) ? "" : ", largest first")")
             .onAppear { focused.wrappedValue = true }
             .onChange(of: folder.id) { focused.wrappedValue = true }
@@ -335,6 +342,12 @@ private struct Legend: View {
                 ReservedRows(spaces: reserved).padding(.horizontal, 18).padding(.vertical, 10)
             }
         }
+    }
+
+    private func click(_ node: FileNode) {
+        focused.wrappedValue = true
+        if NSApp.isRepeatClick { return }
+        if node.canOpen { model.drill(into: node) } else { model.selected = node }
     }
 }
 
