@@ -277,7 +277,7 @@ private struct Legend: View {
                     if node.isSharedOnly {
                         Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
                     } else {
-                        Circle().fill(Palette.color(hues[node.id])).frame(width: 9, height: 9)
+                        LegendDot(color: Palette.color(hues[node.id]))
                     }
                 }
                 .listRowSeparator(.hidden)

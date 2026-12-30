@@ -65,7 +65,7 @@ struct ColumnsView: View {
             ForEach(rows) { node in
                 NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory) {
                     Image(systemName: node.isDirectory ? "folder.fill" : "doc")
-                        .foregroundStyle(.tint)
+                        .rowTint(.tint)
                 }
                 .listRowSeparator(.hidden)
             }

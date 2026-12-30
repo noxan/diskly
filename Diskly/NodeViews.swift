@@ -101,6 +101,35 @@ extension FileNode {
 
 // MARK: - Row
 
+extension View {
+    /// An icon's colour, or white on the accent fill of a highlighted row.
+    func rowTint(_ style: some ShapeStyle) -> some View {
+        modifier(RowTint(style: AnyShapeStyle(style)))
+    }
+}
+
+private struct RowTint: ViewModifier {
+    @Environment(\.backgroundProminence) private var prominence
+    let style: AnyShapeStyle
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(prominence == .increased ? AnyShapeStyle(.white) : style)
+    }
+}
+
+/// A legend colour dot, ringed in white on a highlighted row so that it stays
+/// visible when its hue is close to the accent.
+struct LegendDot: View {
+    @Environment(\.backgroundProminence) private var prominence
+    let color: Color
+
+    var body: some View {
+        Circle().fill(color)
+            .overlay { if prominence == .increased { Circle().strokeBorder(.white, lineWidth: 1.5) } }
+            .frame(width: 9, height: 9)
+    }
+}
+
 /// Icon, name, size: the legend and the columns.
 struct NodeRow<Icon: View>: View {
     let node: FileNode
@@ -111,7 +140,7 @@ struct NodeRow<Icon: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             Group {
-                if marked { Image(systemName: "trash").foregroundStyle(.red) }
+                if marked { Image(systemName: "trash").rowTint(.red) }
                 else { icon }
             }
             .frame(width: 16)

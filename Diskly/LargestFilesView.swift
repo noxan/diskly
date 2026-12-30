@@ -78,7 +78,7 @@ struct LargestFilesView: View {
                 let marked = model.isDoomed(node)
                 HStack(spacing: 8) {
                     Image(systemName: marked ? "trash" : icon(node))
-                        .foregroundStyle(marked ? AnyShapeStyle(.red) : AnyShapeStyle(.tint))
+                        .rowTint(marked ? AnyShapeStyle(.red) : AnyShapeStyle(.tint))
                         .frame(width: 18)
                         .accessibilityHidden(true)
                     Text(node.name).lineLimit(1).truncationMode(.middle)
