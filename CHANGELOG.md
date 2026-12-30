@@ -15,7 +15,7 @@
 ### Changed
 - sunburst: one click opens a folder (in the chart and its list), hovering shows a folder's contents beside the chart, and the centre is an up button
 - order and colours stay as they were when a scan ends
-- the sidebar is gone: a path bar at the bottom holds the breadcrumbs, scan progress and what the scan left out; the toolbar has Up (⌘[) instead of Home
+- the sidebar is gone: a path bar at the bottom holds the breadcrumbs, scan progress and what the scan left out; the toolbar has Up (⌘[)
 - colours show which folder something belongs to instead of its file type
 - simpler start screen: disks with free space, common and recent folders in one list, with Clean Up and Choose Folder (⌘O) below; Reclaimed stats are also on the Clean Up screen
 - disk rows on the welcome screen count purgeable space as used, matching what scans are compared against
