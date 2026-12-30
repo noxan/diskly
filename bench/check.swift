@@ -20,6 +20,16 @@ try Data(repeating: 1, count: 4 << 20).write(to: volume.appending(path: "a/share
 try files.copyItem(at: volume.appending(path: "a/shared"), to: volume.appending(path: "b/clone"))
 try Data(repeating: 2, count: 8 << 20).write(to: volume.appending(path: "big"))
 
+// Reserved space: the parts never go negative and always fill the disk.
+let space = DiskSpace(capacity: 100, used: 60)
+for (scanned, found, rest): (Int64, Int64, Int64) in [(0, 0, 60), (25, 25, 35), (60, 60, 0), (75, 60, 0), (-1, 0, 60)] {
+    check(space.found(scanned) == found && space.remainder(found: scanned) == rest, "disk parts at \(scanned)")
+    check(space.found(scanned) + space.remainder(found: scanned) + space.free == space.capacity, "disk sum at \(scanned)")
+}
+check(DiskSpace(capacity: 100, used: 150).free == 0 && DiskSpace(capacity: 100, used: -5).used == 0, "disk clamp")
+let none = DiskSpace(capacity: 0, used: 0)
+check(none.free == 0 && none.found(5) == 0 && none.remainder(found: 5) == 0, "empty disk")
+
 // Cancelled scan, then a rescan: a partial tree has no remainder.
 model.scan(dropped: volume)
 model.cancelScan()

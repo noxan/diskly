@@ -408,6 +408,8 @@ final class AppModel {
     /// that moment: trashing and folder rescans leave it alone, because used
     /// space re-read later includes whatever still sits in the Trash.
     private(set) var notInScan: Int64?
+    /// Space of the scanned disk, read once when the scan starts. Nil for a folder.
+    private(set) var disk: DiskSpace?
     /// Nothing may be trashed while a folder rescan reads the tree off the main
     /// thread, or walks a folder whose ancestors it needs alive.
     private(set) var isReadingTree = false
@@ -589,6 +591,7 @@ final class AppModel {
         scanningNode = nil
         isRescanningFolder = false
         notInScan = nil
+        disk = nil
     }
 
     /// Root we hold a security-scoped access grant on (from the open panel), so
@@ -628,6 +631,7 @@ final class AppModel {
         version += 1
         unreadable = [:]
         notInScan = nil
+        disk = DiskVolume.disk(at: url)
         isRescanningFolder = false
         let progress = ScanProgress()
         let buffer = NodeBuffer()
@@ -642,8 +646,8 @@ final class AppModel {
                 guard self.scanGeneration == generation else { return }
                 self.attach(buffer.drain(), to: tree)   // final flush
                 self.unreadable = registry.unreadable
-                if let used = DiskVolume.used(at: url), used > tree.size {
-                    self.notInScan = used - tree.size
+                if let gap = self.disk?.remainder(found: tree.size), gap > 0 {
+                    self.notInScan = gap
                 }
                 self.isScanning = false
                 self.scanningNode = nil
@@ -982,6 +986,24 @@ struct RecentFolder: Identifiable {
     var id: URL { url }
 }
 
+/// What is known about a whole disk before it is scanned. The parts a chart
+/// reserves: found + remainder + free == capacity, none of them negative.
+nonisolated struct DiskSpace: Equatable {
+    let capacity: Int64
+    let used: Int64
+
+    init(capacity: Int64, used: Int64) {
+        self.capacity = max(0, capacity)
+        self.used = min(max(0, used), self.capacity)
+    }
+
+    var free: Int64 { capacity - used }
+    /// A scan can count more than is used (shared data): never past `used`.
+    func found(_ scanned: Int64) -> Int64 { min(max(0, scanned), used) }
+    /// Used space the scan has not (yet) found.
+    func remainder(found scanned: Int64) -> Int64 { used - found(scanned) }
+}
+
 /// A mounted volume, with capacity read straight from the filesystem (no scan
 /// or access grant needed).
 struct DiskVolume: Identifiable {
@@ -1010,11 +1032,11 @@ struct DiskVolume: Identifiable {
         }
     }
 
-    /// Used bytes if `url` is a whole disk ("/" or a volume under /Volumes).
-    static func used(at url: URL) -> Int64? {
+    /// The known space of `url` if it is a whole disk ("/" or a volume under /Volumes).
+    static func disk(at url: URL) -> DiskSpace? {
         let isVolume = (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true
         guard url.path == "/" || (url.path.hasPrefix("/Volumes/") && isVolume) else { return nil }
-        return space(at: url)?.used
+        return space(at: url).map { DiskSpace(capacity: $0.total, used: $0.used) }
     }
 
     /// Capacity and bytes physically in use (for APFS: the whole container).
