@@ -37,7 +37,7 @@ struct LargestFilesView: View {
                                   scanning: model.isScanning)) {
                     let version = model.version, tree = model.treeID
                     guard let found = await model.largestFiles(below: folder),
-                          tree == model.treeID else { return }   // from an older tree
+                          tree == model.treeID, version == model.version else { return }   // tree changed
                     result = Result(folder: folder, version: version, files: found.files,
                                     ancestors: found.ancestors)
                 }

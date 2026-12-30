@@ -414,8 +414,9 @@ final class AppModel {
     private(set) var isRescanningFolder = false
     var canTrash: Bool { !isReadingTree && !isRescanningFolder }
     var previewing = false             // Quick Look panel open (tracks `selected`)
-    /// Changes when a scan or folder rescan starts and when a rescan swaps
-    /// nodes. Views are rebuilt on it, so none keeps a node past a swap: an old
+    /// Changes when a scan or folder rescan starts, when a rescan swaps nodes
+    /// and on leaving the scan.
+    /// Views are rebuilt on it, so none keeps a node past a swap: an old
     /// node's `parent` is unowned.
     private(set) var treeID = 0
 
@@ -576,6 +577,7 @@ final class AppModel {
         scanGeneration += 1
         scanTask?.cancel()
         largestTask?.cancel()
+        treeID += 1
         accessedURL?.stopAccessingSecurityScopedResource()
         accessedURL = nil
         root = nil
