@@ -290,52 +290,52 @@ private struct Legend: View {
         let reserved = model.reserved(for: folder)
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
-            List(selection: Binding(
-                get: { highlighted?.id },
-                set: { id in model.selected = rows.first { $0.id == id } }
-            )) {
-                ForEach(rows) { node in
-                    Button { click(node) } label: {
-                        NodeRow(node: node, marked: model.isDoomed(node)) {
-                            if node.isSharedOnly {
-                                Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
-                            } else {
-                                LegendDot(color: Palette.color(hues[node.id]))
+                List(selection: Binding(
+                    get: { highlighted?.id },
+                    set: { id in model.selected = rows.first { $0.id == id } }
+                )) {
+                    ForEach(rows) { node in
+                        Button { click(node) } label: {
+                            NodeRow(node: node, marked: model.isDoomed(node)) {
+                                if node.isSharedOnly {
+                                    Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
+                                } else {
+                                    LegendDot(color: Palette.color(hues[node.id]))
+                                }
                             }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .listRowSeparator(.hidden)
                     }
-                    .buttonStyle(.plain)
-                    .listRowSeparator(.hidden)
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .contextMenu(forSelectionType: FileNode.ID.self) { ids in
-                if let node = rows.first(where: { ids.contains($0.id) }) {
-                    nodeContextMenu(model, node)
+                .scrollContentBackground(.hidden)
+                .contextMenu(forSelectionType: FileNode.ID.self) { ids in
+                    if let node = rows.first(where: { ids.contains($0.id) }) {
+                        nodeContextMenu(model, node)
+                    }
                 }
-            }
-            .focused(focused)
-            // The last input wins: keys act on the hovered item until an arrow.
-            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { _ in
-                model.hovered = nil
-                return .ignored
-            }
-            .onKeyPress(.return) {
-                if let highlighted { model.drill(into: highlighted) }
-                return .handled
-            }
-            .onKeyPress(.leftArrow) { model.goUp(); return .handled }
-            .onKeyPress(.rightArrow) {
-                if let highlighted { model.drill(into: highlighted) }
-                return .handled
-            }
-            .nodeKeys(model) { model.hovered ?? highlighted }
-            .accessibilityLabel("Contents of \(folder.name)\(model.isOrdered(folder) ? "" : ", largest first")")
-            .onAppear { focused.wrappedValue = true }
-            .onChange(of: folder.id) { focused.wrappedValue = true }
-            // A file picked in the chart may be far down.
-            .onChange(of: highlighted?.id) { _, id in if let id { proxy.scrollTo(id) } }
+                .focused(focused)
+                // The last input wins: keys act on the hovered item until an arrow.
+                .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { _ in
+                    model.hovered = nil
+                    return .ignored
+                }
+                .onKeyPress(.return) {
+                    if let highlighted { model.drill(into: highlighted) }
+                    return .handled
+                }
+                .onKeyPress(.leftArrow) { model.goUp(); return .handled }
+                .onKeyPress(.rightArrow) {
+                    if let highlighted { model.drill(into: highlighted) }
+                    return .handled
+                }
+                .nodeKeys(model) { model.hovered ?? highlighted }
+                .accessibilityLabel("Contents of \(folder.name)\(model.isOrdered(folder) ? "" : ", largest first")")
+                .onAppear { focused.wrappedValue = true }
+                .onChange(of: folder.id) { focused.wrappedValue = true }
+                // A file picked in the chart may be far down.
+                .onChange(of: highlighted?.id) { _, id in if let id { proxy.scrollTo(id) } }
             }
             if !reserved.isEmpty {
                 Divider()
