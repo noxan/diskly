@@ -154,6 +154,7 @@ struct NodeRow<Icon: View>: View {
     let node: FileNode
     let marked: Bool
     let chevron: Bool
+    let busy: Bool          // still being scanned
     let icon: Icon
     // Copied out of the node: a scan changes a node in place, and a row given
     // only the reference would not be redrawn.
@@ -161,10 +162,12 @@ struct NodeRow<Icon: View>: View {
     private let size: String
     private let canOpen: Bool
 
-    init(node: FileNode, marked: Bool, chevron: Bool = false, @ViewBuilder icon: () -> Icon) {
+    init(node: FileNode, marked: Bool, chevron: Bool = false, busy: Bool = false,
+         @ViewBuilder icon: () -> Icon) {
         self.node = node
         self.marked = marked
         self.chevron = chevron
+        self.busy = busy
         self.icon = icon()
         title = node.title
         size = node.sizeText
@@ -183,6 +186,9 @@ struct NodeRow<Icon: View>: View {
                 .lineLimit(1).truncationMode(.middle)
                 .strikethrough(marked)
             Spacer(minLength: 8)
+            if busy {
+                ProgressView().controlSize(.mini).accessibilityLabel("Scanning")
+            }
             Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

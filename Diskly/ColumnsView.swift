@@ -63,7 +63,8 @@ struct ColumnsView: View {
             set: { id in if let node = rows.first(where: { $0.id == id }) { select(node) } }
         )) {
             ForEach(rows) { node in
-                NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory) {
+                NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory,
+                        busy: model.isScanning && model.unfinished.contains(node.id)) {
                     Image(systemName: node.isDirectory ? "folder.fill" : "doc")
                         .rowTint(.tint)
                 }
