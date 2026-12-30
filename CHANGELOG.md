@@ -5,7 +5,8 @@
 ### Added
 - `diskly` command-line tool, bundled in Diskly.app (or `make cli`): size breakdown with bar chart or JSON, for shells and agents; see `diskly --help`
 - cleanup targets for Ardia and Zen browser caches, Codex runtimes, and the Photos search index (Photos must be quit)
-- Home button in the toolbar, back to the start screen
+- Home button in the toolbar, back to the home screen
+- File menu: Choose Folder (⌘O) and Open Recent
 - sunburst: an animated zoom into and out of folders (a short cross-fade with Reduce Motion)
 - four ways to look at a scan, picked in the toolbar, the View menu or with ⌘1–4: Sunburst (default, with a list beside it), a two-level Map, Columns and Largest Files
 - live preview of a running scan: folders fill in as they are walked, with fixed order and colours, and a whole disk shows its not yet scanned and free space from the start (Move to Trash waits for the scan to finish)
@@ -18,8 +19,10 @@
 - order and colours stay as they were when a scan ends
 - the sidebar is gone: a path bar at the bottom holds the breadcrumbs, scan progress and what the scan left out; the toolbar has Up (⌘[)
 - colours show which folder something belongs to instead of its file type
-- simpler start screen: disks with free space, common and recent folders in one list, with Clean Up and Choose Folder (⌘O) below; Reclaimed stats are also on the Clean Up screen
-- disk rows on the welcome screen count purgeable space as used, matching what scans are compared against
+- simpler home screen: Scan for each disk, any other folder, and Clean Up; Reclaimed stats are also on the Clean Up screen
+- disks scan directly, without the folder picker; recent folders moved to File > Open Recent
+- the toolbar and path bar stay put on every screen
+- disk rows on the home screen count purgeable space as used, matching what scans are compared against
 
 ### Fixed
 - crashes and wrong totals when trashing items during or right after a folder rescan

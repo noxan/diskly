@@ -58,6 +58,29 @@ struct ViewModeCommands: Commands {
     }
 }
 
+/// File menu entries, acting on the key window.
+struct OpenCommands: Commands {
+    @FocusedValue(AppModel.self) private var model
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Choose Folder…") { model?.open() }
+                .keyboardShortcut("o")
+                .disabled(model == nil)
+            Menu("Open Recent") {
+                ForEach(model?.recents ?? []) { recent in
+                    let path = recent.url.path
+                    Button(path == "/" ? displayName(for: recent.url)
+                           : (path as NSString).abbreviatingWithTildeInPath) {
+                        model?.scanRecent(recent)
+                    }
+                }
+            }
+            .disabled(model?.recents.isEmpty != false)
+        }
+    }
+}
+
 // MARK: - Colours
 
 /// Sunburst and Map: a child of the current folder has the hue of its place, six

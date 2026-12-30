@@ -363,6 +363,12 @@ model.cancelScan()
 check(model.reserved(for: model.root!).map(\.name) == ["Not scanned", "Free space"], "cancelled")
 model.goHome()
 
+// Leaving a scan forgets its unreadable folders.
+_ = model.begin(volume, disk: nil)
+model.finish(step, unreadable: ["/x": EACCES])
+model.goHome()
+check(model.unreadable.isEmpty, "unreadable kept at home")
+
 // Fixed order while live: an item keeps the place it got, later ones follow it,
 // small ones share one "Other". Size order returns at the end.
 let live = model.begin(volume, disk: DiskSpace(capacity: 100_000, used: 90_000))

@@ -8,20 +8,46 @@ import SwiftUI
 struct ContentView: View {
     @State private var model = AppModel()
     @State private var showingCleanup = false
+    @State private var dropping = false
     @AppStorage(ViewMode.key) private var mode = ViewMode.sunburst
+
+    private var atHome: Bool { !showingCleanup && model.root == nil }
 
     var body: some View {
         let _ = model.version       // the subtitle reads the tree
         ZStack {
-            Group {
-                if showingCleanup {
-                    CleanupView(model: model)
-                } else if model.root == nil {
-                    Welcome(model: model) { showingCleanup = true }
-                } else {
-                    ScanView(model: model, mode: mode)
+            // Stacked, not inset: lists would otherwise scroll under the bars.
+            VStack(spacing: 0) {
+                Group {
+                    if showingCleanup {
+                        CleanupView(model: model)
+                    } else if model.root == nil {
+                        Welcome(model: model) { showingCleanup = true }
+                    } else {
+                        ScanView(model: model, mode: mode)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    if !model.marked.isEmpty {
+                        Divider()
+                        CleanupBar(model: model)
+                    }
+                    Divider()
+                    PathBar(model: model, showingCleanup: showingCleanup, goHome: goHome)
+                }
+                .background(.bar)
+            }
+            .overlay {
+                if dropping && atHome {
+                    Color.accentColor.opacity(0.08).allowsHitTesting(false)
                 }
             }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard atHome, let url = urls.first else { return false }
+                model.scan(dropped: url)
+                return true
+            } isTargeted: { dropping = $0 }
 
             // Finder-style Quick Look: floating, non-modal, tracks selection.
             if model.previewing, let node = model.selected {
@@ -33,10 +59,20 @@ struct ContentView: View {
         // The chart and the list beside it stay whole.
         .frame(minWidth: 800, minHeight: 520)
         .toolbar {
-            Toolbar(model: model, mode: $mode, showingCleanup: $showingCleanup)
+            Toolbar(model: model, mode: $mode, showingCleanup: $showingCleanup, goHome: goHome)
         }
-        .navigationTitle(model.current?.name ?? "Diskly")
-        .navigationSubtitle(showingCleanup ? "" : subtitle)
+        .navigationTitle(showingCleanup ? "Diskly" : model.current?.name ?? "Diskly")
+        .navigationSubtitle(subtitle)
+        .focusedSceneValue(model)
+        // A scan started from the File menu leaves Clean Up.
+        .onChange(of: model.root?.id) { showingCleanup = false }
+        // Ejected disks leave Open Recent.
+        .onReceive(NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didUnmountNotification)) { note in
+            if let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+                model.forgetRecents(under: url)
+            }
+        }
         .alert("Trash failed", isPresented: Binding(
             get: { model.lastError != nil },
             set: { if !$0 { model.lastError = nil } }
@@ -51,8 +87,14 @@ struct ContentView: View {
     }
 
     private var subtitle: String {
-        guard let current = model.current else { return "" }
+        if showingCleanup { return "Clean Up" }
+        guard let current = model.current else { return "Choose what to scan" }
         return model.sizeText(current)
+    }
+
+    private func goHome() {
+        showingCleanup = false
+        model.goHome()
     }
 }
 
@@ -62,43 +104,41 @@ private struct Toolbar: ToolbarContent {
     let model: AppModel
     @Binding var mode: ViewMode
     @Binding var showingCleanup: Bool
+    let goHome: () -> Void
 
+    // Every item is always there, in one order: what can't act is disabled.
     var body: some ToolbarContent {
-        if !showingCleanup && model.root != nil {
-            ToolbarItem(placement: .navigation) {
-                Button { model.goHome() } label: { Label("Home", systemImage: "house") }
-                    .help("Back to the start screen")
-            }
+        ToolbarItem(placement: .navigation) {
+            Button(action: goHome) { Label("Home", systemImage: "house") }
+                .help("Back to the home screen")
+                .disabled(!showingCleanup && model.root == nil)
         }
-        if showingCleanup || model.root != nil {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    if showingCleanup { showingCleanup = false }
-                    else { model.goUp() }
-                } label: { Label("Up", systemImage: "chevron.left") }
-                    .help(showingCleanup ? "Back (⌘[)" : "Up one folder (⌘[)")
-                    .keyboardShortcut("[", modifiers: .command)
-                    .disabled(!showingCleanup && model.path.isEmpty)
-            }
+        ToolbarItem(placement: .navigation) {
+            Button {
+                if showingCleanup { showingCleanup = false }
+                else { model.goUp() }
+            } label: { Label("Up", systemImage: "chevron.left") }
+                .help(showingCleanup ? "Back (⌘[)" : "Up one folder (⌘[)")
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!showingCleanup && model.path.isEmpty)
         }
-        if !showingCleanup && model.root != nil {
-            ToolbarItem(placement: .principal) {
-                Picker("View", selection: $mode) {
-                    ForEach(ViewMode.allCases) { m in
-                        // AppKit reads a segment's name off its image, nothing else.
-                        Image(nsImage: NSImage(systemSymbolName: m.icon,
-                                               accessibilityDescription: m.title)!)
-                            .help(m.help)
-                            .tag(m)
-                    }
+        ToolbarItem(placement: .principal) {
+            Picker("View", selection: $mode) {
+                ForEach(ViewMode.allCases) { m in
+                    // AppKit reads a segment's name off its image, nothing else.
+                    Image(nsImage: NSImage(systemSymbolName: m.icon,
+                                           accessibilityDescription: m.title)!)
+                        .help(m.help)
+                        .tag(m)
                 }
-                .pickerStyle(.segmented)
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button { model.rescan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
-                    .help("Rescan")
-                    .disabled(model.isScanning)
-            }
+            .pickerStyle(.segmented)
+            .disabled(showingCleanup)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button { model.rescan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                .help("Rescan")
+                .disabled(showingCleanup || model.root == nil || model.isScanning)
         }
     }
 }
@@ -107,19 +147,27 @@ private struct Toolbar: ToolbarContent {
 
 private struct PathBar: View {
     let model: AppModel
+    let showingCleanup: Bool
+    let goHome: () -> Void
 
     var body: some View {
-        let crumbs = model.breadcrumbs
+        let crumbs = showingCleanup ? [] : model.breadcrumbs
+        let atHome = !showingCleanup && model.root == nil
         HStack(spacing: 6) {
-            Button("Diskly") { model.goHome() }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Back to the start screen")
+            Button(action: goHome) {
+                Text("Diskly")
+                    .fontWeight(atHome ? .semibold : .regular)
+                    .foregroundStyle(atHome ? Color.primary : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(!atHome)
+            .help("Back to the home screen")
+            if showingCleanup {
+                chevron
+                Text("Clean Up").fontWeight(.semibold)
+            }
             ForEach(Array(crumbs.enumerated()), id: \.element.id) { i, node in
-                Image(systemName: "chevron.compact.right")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                chevron
                 let isLast = i == crumbs.count - 1
                 Button {
                     model.navigate(to: i == 0 ? nil : node)
@@ -135,7 +183,7 @@ private struct PathBar: View {
             Spacer(minLength: 8)
             if model.isScanning {
                 ScanStatus(model: model)
-            } else {
+            } else if !showingCleanup {
                 ScanNotes(model: model)
             }
         }
@@ -143,6 +191,13 @@ private struct PathBar: View {
         .font(.callout)
         .padding(.horizontal, 14)
         .frame(height: 30)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.compact.right")
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
     }
 }
 
@@ -254,7 +309,7 @@ func nodeContextMenu(_ model: AppModel, _ node: FileNode) -> some View {
     }
 }
 
-// MARK: - Scan view (mode content + bottom bars)
+// MARK: - Scan view (mode content)
 
 private struct ScanView: View {
     let model: AppModel
@@ -262,33 +317,20 @@ private struct ScanView: View {
 
     var body: some View {
         let _ = model.version       // the first items replace "Scanning…"
-        // Stacked, not inset: lists would otherwise scroll under the bars.
-        VStack(spacing: 0) {
-            Group {
-                // A disk has its reserved space to show from the first frame.
-                if let current = model.current, current.children.isEmpty,
-                   model.reserved(for: current).isEmpty {
-                    if model.isScanning {
-                        ProgressView("Scanning…")
-                    } else {
-                        ContentUnavailableView("Empty folder", systemImage: "tray")
-                    }
+        Group {
+            // A disk has its reserved space to show from the first frame.
+            if let current = model.current, current.children.isEmpty,
+               model.reserved(for: current).isEmpty {
+                if model.isScanning {
+                    ProgressView("Scanning…")
                 } else {
-                    // Nothing animates while the numbers move under it.
-                    content.id(model.treeID)
-                        .transaction { if model.isScanning { $0.animation = nil } }
+                    ContentUnavailableView("Empty folder", systemImage: "tray")
                 }
+            } else {
+                // Nothing animates while the numbers move under it.
+                content.id(model.treeID)
+                    .transaction { if model.isScanning { $0.animation = nil } }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            VStack(spacing: 0) {
-                if !model.marked.isEmpty {
-                    Divider()
-                    CleanupBar(model: model)
-                }
-                Divider()
-                PathBar(model: model)
-            }
-            .background(.bar)
         }
     }
 

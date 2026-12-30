@@ -2,7 +2,7 @@
 //  Welcome.swift
 //  Diskly
 //
-//  Start screen: what to scan.
+//  Home screen: what to scan.
 //
 
 import SwiftUI
@@ -10,163 +10,112 @@ import SwiftUI
 struct Welcome: View {
     let model: AppModel
     let cleanUp: () -> Void
-    @State private var dropping = false
     // Recomputed on mount/unmount — `DiskVolume.all` is a plain filesystem
     // read, so nothing would redraw the list when a disk is ejected.
     @State private var disks = DiskVolume.all
 
     var body: some View {
-        Group {
-            if model.isScanning {
-                VStack(spacing: 14) {
-                    ProgressView("Scanning… \(model.scannedCount.formatted()) items")
-                        .controlSize(.large)
-                    Button("Cancel") { model.cancelScan() }
-                        .keyboardShortcut(.cancelAction)
-                }
-            } else {
-                content
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(dropping ? Color.accentColor.opacity(0.08) : .clear)
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first else { return false }
-            model.scan(dropped: url)
-            return true
-        } isTargeted: { dropping = $0 }
-        .onReceive(NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didMountNotification)) { _ in
-            disks = DiskVolume.all
+        // Scrolls only when the window is too short for every disk.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
         }
         .onReceive(NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didUnmountNotification)) { note in
-            disks = DiskVolume.all
-            if let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
-                model.forgetRecents(under: url)
-            }
-        }
+            .publisher(for: NSWorkspace.didMountNotification)) { _ in disks = DiskVolume.all }
+        .onReceive(NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didUnmountNotification)) { _ in disks = DiskVolume.all }
     }
 
     private var content: some View {
-        VStack(spacing: 18) {
-            // Scrolls only when the window is too short for the whole list.
-            ViewThatFits(in: .vertical) {
-                places
-                ScrollView { places }
+        VStack(spacing: 20) {
+            VStack(spacing: 4) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 72, height: 72)
+                    .accessibilityHidden(true)
+                Text("Diskly").font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("See what's filling your disk").font(.title3).foregroundStyle(.secondary)
             }
-            .background(.quaternary.opacity(0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            HStack {
-                Button("Clean Up…", action: cleanUp)
-                Spacer()
-                Button("Choose Folder…") { model.open() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    // A button takes one shortcut; this carries the second.
-                    .background {
-                        Button("Choose Folder…") { model.open() }
-                            .keyboardShortcut("o")
-                            .opacity(0)
-                            .accessibilityHidden(true)
+            VStack(spacing: 8) {
+                ForEach(disks) { disk in
+                    HomeRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive",
+                            title: disk.name, trailing: disk.freeText,
+                            button: "Scan", help: "Scan \(disk.name)",
+                            isDefault: disk.id == disks.first?.id) {
+                        model.scan(disk.url)
+                    } detail: {
+                        CapacityBar(fraction: disk.fraction)
                     }
+                }
+                HomeRow(icon: "folder", title: "Other folder", button: "Choose…",
+                        help: "Choose a folder to scan (⌘O)") {
+                    model.open()
+                } detail: {
+                    Text("Or drop one anywhere in this window")
+                }
             }
-            .controlSize(.large)
+            HomeRow(icon: "sparkles", title: "Clean Up", button: "Review",
+                    help: "Review what can be cleaned up", action: cleanUp) {
+                Text("Clear caches of browsers, apps and developer tools")
+            }
         }
         .frame(width: 420)
-        .padding(20)
-    }
-
-    private var places: some View {
-        // Hide recents that are already one click away as a disk or quick item.
-        let pinned = Set((disks.map(\.url) + QuickLocation.all.map(\.url))
-            .map { $0.standardizedFileURL.path })
-        let recents = model.recents
-            .filter { !pinned.contains($0.url.standardizedFileURL.path) }
-            .prefix(3)
-
-        return VStack(spacing: 0) {
-            ForEach(disks) { disk in
-                PlaceRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive") {
-                    model.openQuick(disk.url)
-                } label: {
-                    DiskRow(disk: disk)
-                }
-                Divider().padding(.leading, PlaceRow<DiskRow>.textInset)
-            }
-            ForEach(QuickLocation.all) { loc in
-                PlaceRow(icon: loc.icon) { model.openQuick(loc.url) } label: {
-                    Text(loc.name)
-                }
-            }
-            ForEach(recents) { r in
-                PlaceRow(icon: "clock") { model.scanRecent(r) } label: {
-                    Text(displayName(for: r.url)).lineLimit(1).truncationMode(.middle)
-                }
-                .help(subtitlePath(for: r.url))
-            }
-        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 }
 
-/// One clickable line of the start screen: icon, content, hover highlight.
-private struct PlaceRow<Label: View>: View {
-    static var textInset: CGFloat { 44 }
-
+/// One card of the home screen: what it is, and a button at the end.
+private struct HomeRow<Detail: View>: View {
     let icon: String
+    let title: String
+    var trailing = ""
+    let button: String
+    let help: String        // what the button does
+    var isDefault = false   // Return presses it
     let action: () -> Void
-    @ViewBuilder let label: Label
-    @State private var hovering = false
+    @ViewBuilder let detail: Detail
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(.tint)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
-                label.frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+                }
+                detail.font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(hovering ? Color.primary.opacity(0.07) : .clear)
-            .contentShape(Rectangle())
+            Button(action: action) { Text(button).frame(minWidth: 58) }
+                .keyboardShortcut(isDefault ? .defaultAction : nil)
+                .help(help)
+                .accessibilityLabel(help)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .padding(12)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
-private struct DiskRow: View {
-    let disk: DiskVolume
+private struct CapacityBar: View {
+    let fraction: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(disk.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Text("\((disk.total - disk.used).byteString) free of \(disk.total.byteString)")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            GeometryReader { g in
-                Capsule().fill(.quaternary)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(disk.fraction > 0.9 ? Color.red : Color.accentColor)
-                            .frame(width: max(3, g.size.width * disk.fraction))
-                    }
-            }
-            .frame(height: 6)
+        GeometryReader { g in
+            Capsule().fill(.quaternary)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(fraction > 0.9 ? Color.red : Color.accentColor)
+                        .frame(width: max(3, g.size.width * fraction))
+                }
         }
-        .padding(.vertical, 2)
+        .frame(height: 6)
+        .accessibilityHidden(true)
     }
 }
 
-/// Parent-path help for a recent. Uses the volume's friendly name when
-/// the parent is the volume root (otherwise it would just read "/").
-private func subtitlePath(for url: URL) -> String {
-    let parent = url.deletingLastPathComponent()
-    if parent.path == "/" { return displayName(for: parent) }
-    return parent.path
+private extension DiskVolume {
+    var freeText: String { "\((total - used).byteString) free of \(total.byteString)" }
 }
