@@ -105,6 +105,7 @@ private struct SunburstChart: View {
 
     @State private var cache = SliceCache()
     @State private var clearing: Task<Void, Never>?
+    @State private var overCentre = false
 
     var body: some View {
         let (key, slices) = cache.slices(folder, model)
@@ -145,7 +146,16 @@ private struct SunburstChart: View {
                 .accessibilityLabel(summary)
                 centre(diameter: radius * Sunburst.radii[0] * 2)
             }
+            // By distance, not on the button: a hover area there is its square,
+            // which would take the ring's hover at the corners.
+            .onContinuousHover { phase in
+                if case .active(let p) = phase {
+                    overCentre = !model.path.isEmpty
+                        && hypot(p.x - center.x, p.y - center.y) < radius * Sunburst.radii[0]
+                } else { overCentre = false }
+            }
         }
+        .onChange(of: folder.id) { overCentre = false }
     }
 
     /// The current folder. Below the top level it is also the way up.
@@ -165,14 +175,18 @@ private struct SunburstChart: View {
         if let parent = model.breadcrumbs.dropLast().last {
             let up = "Up to \(parent.name)"
             Button {
+                overCentre = false
                 model.goUp()
                 model.selected = nil
                 focusList()
             } label: {
-                VStack(spacing: 2) {
+                // Over the text, taking no room: name and size never move.
+                info.overlay(alignment: .top) {
+                    // Opacity, not `if`: that would drop the alignment guide.
                     Image(systemName: "arrow.up").font(.title.weight(.bold))
-                        .foregroundStyle(.primary)
-                    info
+                        .alignmentGuide(.top) { $0[.bottom] + 2 }
+                        .opacity(overCentre ? 1 : 0)
+                        .accessibilityHidden(true)
                 }
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
