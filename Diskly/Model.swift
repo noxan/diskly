@@ -575,6 +575,7 @@ final class AppModel {
     func goHome() {
         scanGeneration += 1
         scanTask?.cancel()
+        largestTask?.cancel()
         accessedURL?.stopAccessingSecurityScopedResource()
         accessedURL = nil
         root = nil
@@ -800,8 +801,12 @@ final class AppModel {
     }
 
     /// Nil while scanning, or if a newer request or a tree change overtook it.
-    func largestFiles(below folder: FileNode) async -> [FileNode]? {
+    /// `ancestors` must live as long as `files`: `parent` is unowned, so a row
+    /// has to keep what it hangs off alive after the tree has dropped it.
+    func largestFiles(below folder: FileNode) async
+        -> (files: [FileNode], ancestors: [FileNode])? {
         guard !isScanning else { return nil }
+        let version = version, root = root
         largestTask?.cancel()
         let lock = treeLock
         let task = Task.detached(priority: .userInitiated) {
@@ -811,7 +816,15 @@ final class AppModel {
         }
         largestTask = task
         let files = await task.value
-        return task.isCancelled ? nil : files
+        // The reader may have finished before the tree went away: don't touch a
+        // parent unless this is still the tree it read.
+        guard !task.isCancelled, version == self.version, root === self.root else { return nil }
+        var ancestors: [FileNode] = []
+        for file in files {
+            var n = file.parent
+            while let c = n { ancestors.append(c); n = c.parent }
+        }
+        return (files, ancestors)
     }
 
     /// Pop the navigation stack back to `node` (a breadcrumb), or to root if nil.

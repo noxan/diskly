@@ -186,7 +186,7 @@ _ = await fullScan()
 func names(_ limit: Int) -> [String] { model.root!.largestFiles(limit: limit).map(\.name) }
 check(names(3) == ["five", "four", "three"], "largest files: \(names(3))")
 check(names(100) == ["five", "four", "three", "two", "one"], "all files: \(names(100))")
-check(await model.largestFiles(below: child("a"))?.map(\.name) == ["five", "one"], "below a folder")
+check(await model.largestFiles(below: child("a"))?.files.map(\.name) == ["five", "one"], "below a folder")
 model.rescan(child("a"))
 check(await model.largestFiles(below: model.root!) == nil, "largest files during a scan")
 await settle()
@@ -206,30 +206,48 @@ check(model.root!.size == rest, "size after trashing nested marks")
 check(ReclaimedLog.shared.total - logged == freed, "freed total with nested marks")
 check(model.path.isEmpty, "still inside a trashed folder")
 
-// A folder rescan swaps nodes: a request in flight yields nothing, views are told
-// to rebuild, and nothing found afterwards is an old node.
-try reset(["a/deep", "b"])
-for (path, mib) in [("a/one", 1), ("a/deep/five", 5), ("b/three", 3)] { try write(path, mib: mib) }
+// A tree that goes away while the largest files are being read yields nothing:
+// walking the parents of what was read would trap. Nothing here holds a node.
+// The order is fixed, not timed: the request runs up to its await on the yield,
+// and cannot resume before this code suspends again.
+try reset(["a/deep/deeper", "b"])
+for (path, mib) in [("a/one", 1), ("a/deep/deeper/five", 5), ("b/three", 3)] { try write(path, mib: mib) }
+func node(at names: [String]) -> FileNode {
+    names.reduce(model.root!) { dir, name in dir.children.first { $0.name == name }! }
+}
+let departures: [(String, () -> Void)] = [
+    ("goHome", { model.goHome() }),
+    ("a folder rescan of an ancestor", { model.rescan(child("a")) }),
+    ("a full rescan", { model.rescan() }),
+]
+for (what, leave) in departures {
+    _ = await fullScan()
+    let inFlight = Task { await model.largestFiles(below: node(at: ["a", "deep", "deeper"])) != nil }
+    await Task.yield()
+    leave()
+    check(await inFlight.value == false, "largest files from before \(what)")
+    await settle()
+}
+
+// After a folder rescan only nodes of the current tree are found, and views are
+// told to rebuild when it starts and when it swaps.
 _ = await fullScan()
-let old = await model.largestFiles(below: model.root!)!    // keeps the old nodes' addresses taken
-let inFlight = Task { await model.largestFiles(below: model.root!) }
-await Task.yield()
 var tree = model.treeID
 model.rescan(child("a"))
 check(model.treeID != tree, "views not rebuilt when a rescan starts")
 tree = model.treeID
-check(await inFlight.value == nil, "late largest files from before a rescan")
 await settle()
 check(model.treeID != tree, "views not rebuilt after the swap")
-let fresh = await model.largestFiles(below: model.root!)!
 func attached(_ node: FileNode) -> Bool {
     var n = node
-    while let p = n.parent, p.children.contains(n) { n = p }
+    while let p = n.parent {
+        if !p.children.contains(n) { return false }
+        n = p
+    }
     return n === model.root
 }
+let fresh = await model.largestFiles(below: model.root!)!.files
 check(fresh.map(\.name) == ["five", "three", "one"] && fresh.allSatisfy(attached), "largest files after a rescan")
-// old: five, three, one. Those in "a" were replaced, "three" was not.
-check(!fresh.contains(old[0]) && !fresh.contains(old[2]) && fresh.contains(old[1]), "stale largest files")
 
 // Cloud-only folders we refuse to download are not "unreadable".
 let registry = DirRegistry(rootPath: "/")
