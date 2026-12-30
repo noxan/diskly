@@ -50,11 +50,11 @@ let CORES = ProcessInfo.processInfo.activeProcessorCount
 /// walked so children can do the same.
 func disklyBuild(parentFD: Int32, name: String, path: String, _ node: Node,
                  _ gate: ScanGate, _ registry: DirRegistry) async {
-    let fd = Scanner.openDir(at: parentFD, name, path: path)
+    let fd = Scanner.openDir(at: parentFD, name, path: path, registry: registry)
     guard fd >= 0 else { return }
     defer { close(fd) }
     guard registry.shouldWalk(path: path, fd: fd) else { return }
-    let contents = Scanner.entries(fd: fd, path: path)
+    let contents = Scanner.entries(fd: fd, path: path, registry: registry)
     itemCount.withLock { $0 += contents.count }
     var kids: [Node] = []
     kids.reserveCapacity(contents.count)
@@ -114,7 +114,7 @@ func disklyScan(_ root: URL) async -> Node {
     let registry = DirRegistry(rootPath: rootPath)
     let childPath: (String) -> String = { rootPath == "/" ? "/" + $0 : rootPath + "/" + $0 }
     guard registry.shouldWalk(path: rootPath, fd: rootFD) else { return n }
-    let top = Scanner.entries(fd: rootFD, path: rootPath)
+    let top = Scanner.entries(fd: rootFD, path: rootPath, registry: registry)
     itemCount.withLock { $0 += top.count }
     await withTaskGroup(of: Node.self) { group in
         for e in top {

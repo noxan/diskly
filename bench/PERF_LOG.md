@@ -87,3 +87,46 @@ in the app too. RSS during a large scan: ~390 MB.
 - ScanProgress/itemCount lock traffic (already per-dir).
 - Benchmark variance hunt: same binary swings 4–24s with a stable ~4.1s
   floor and recurring ~7.5s/~12s modes — external contention (mds etc.).
+
+## Shared data counted once (2026-12-29)
+
+Accounting change, not an optimization; recorded for its cost. Interleaved A/B,
+minimums, warm cache. Different machine state from the entries above.
+
+| path | items | old | new | old total | new total |
+|---|---|---|---|---|---|
+| ~/Library (8 runs) | 624k | 3.17s | 2.94s | 68.5 GB | 67.4 GB |
+| clone-heavy dev tree (15 runs) | 1.46M | 2.70s | 2.66s | 20.0 GB | 8.2 GB |
+| `/`, CLI (3 runs) | 10.9M | 44.5s | 43.2s | 437 GB | 337 GB |
+
+Peak RSS +8 MB on the 1.46M-item tree.
+
+- `ATTR_CMNEXT_CLONEID`: cheap. Used for every file.
+- `ATTR_CMNEXT_CLONE_REFCNT` or `EXT_FLAGS`: **~40% more wall, ~60% more CPU**
+  on the clone-heavy tree. Rejected; same totals without them.
+- `ATTR_CMNEXT_PRIVATESIZE`: not used (very slow, and charging it would
+  undercount blocks that only diverged clones share).
+
+### Follow-up: id → charged size (dictionary instead of set)
+
+Interleaved, 15 runs each, against b2a3cfd; load 5–10, so read with care.
+
+| path | items | old wall / CPU min | new wall / CPU min |
+|---|---|---|---|
+| ~/Library | 586k | 3.18s / 5.64s | 2.97s / 5.43s |
+| node_modules-heavy project | 1.03M | 1.45s / 6.89s | 1.58s / 6.16s |
+
+No measurable cost. Equal ids with different sizes (137 on `/`) take one
+`getattrlistat` for `EF_MAY_SHARE_BLOCKS`: system MobileAsset files carry small
+clone ids that collide between unrelated files (400 MB was hidden).
+
+### Follow-up: each (clone id, size) once, no flag lookup
+
+Interleaved, 12 runs each, against a88899d; load 4–7. Minimums.
+
+| path | items | old wall / CPU | new wall / CPU |
+|---|---|---|---|
+| node_modules-heavy project | 1.03M | 1.54s / 6.12s | 1.44s / 6.18s |
+| ~/Library | 587k | 2.98s / 4.29s | 3.28s / 4.45s |
+
+Mixed sign, so noise-level. This replaces the `getattrlistat` flag lookup above.

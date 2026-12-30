@@ -37,6 +37,9 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     let isDirectory: Bool
     var size: Int64
     var children: [FileNode]
+    /// What data `size` is charged for (nil for zeroed copies),
+    /// so a folder rescan doesn't charge clones/hardlinks a second time.
+    var shareKey: ShareKey?
     unowned let parent: FileNode?
     /// Set only on parentless roots and the synthetic aggregate node. Every
     /// other node derives its URL from the parent chain on demand — eagerly
@@ -106,6 +109,18 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
 
     func invalidate() { _sorted = nil; _display = nil }
 
+    /// Shared data charged anywhere in this subtree, outside `skipped`.
+    func claims(excluding skipped: FileNode) -> Set<Claim> {
+        var claimed: Set<Claim> = []
+        var pending = [self]
+        while let n = pending.popLast() {
+            if n === skipped { continue }
+            if let key = n.shareKey { DirRegistry.claim(key, size: n.size, in: &claimed) }
+            pending += n.children
+        }
+        return claimed
+    }
+
     /// The synthetic node standing in for the merged small-item tail. It carries
     /// the real children, so it opens like any other folder.
     static func aggregate(of children: [FileNode], parent: FileNode) -> FileNode {
@@ -172,18 +187,20 @@ extension Scanner {
     // it and freezing the UI. @concurrent pins them to the global executor.
     @concurrent
     static func scanStreaming(_ root: URL, parent: FileNode, progress: ScanProgress,
+                              registry: DirRegistry? = nil,
                               onChild: @escaping @Sendable (FileNode) -> Void) async {
         let gate = ScanGate(limit: ProcessInfo.processInfo.activeProcessorCount)
         let rootPath = root.path
-        let registry = DirRegistry(rootPath: rootPath) // kills mount / firmlink double counts
+        // Kills mount / firmlink / clone / hardlink double counts.
+        let registry = registry ?? DirRegistry(rootPath: rootPath)
         let childPath: (String) -> String = { rootPath == "/" ? "/" + $0 : rootPath + "/" + $0 }
-        let rootFD = openDir(rootPath)
+        let rootFD = openDir(rootPath, registry: registry)
         guard rootFD >= 0 else { return }
         defer { close(rootFD) }             // group is awaited below, so fd outlives all openats
         // Register the root too. Without this, a mount/bind that leads back to
         // it can make the scanner walk the entire root a second time.
         guard registry.shouldWalk(path: rootPath, fd: rootFD) else { return }
-        let contents = entries(fd: rootFD, path: rootPath)
+        let contents = entries(fd: rootFD, path: rootPath, registry: registry)
         progress.add(contents.count, bytes: contents.reduce(Int64(0)) { $0 + $1.size })
         await withTaskGroup(of: Void.self) { group in
             for e in contents {
@@ -217,6 +234,7 @@ extension Scanner {
                     if !Task.isCancelled { onChild(child) }
                 } else {
                     child.size = e.size
+                    child.shareKey = e.shared
                     onChild(child)
                 }
             }
@@ -234,7 +252,7 @@ extension Scanner {
                               gate: ScanGate, progress: ScanProgress,
                               registry: DirRegistry) async {
         if Task.isCancelled { return }       // bail fast when the scan is cancelled
-        let fd = openDir(at: parentFD, name, path: path)
+        let fd = openDir(at: parentFD, name, path: path, registry: registry)
         guard fd >= 0 else { return }
         defer { close(fd) }
         // Skip a physical directory we've already walked. Firmlinks expose the
@@ -244,7 +262,7 @@ extension Scanner {
         // so its size stays 0. `path` is threaded down as a plain string —
         // deriving it from node.url would rebuild the URL chain per directory.
         guard registry.shouldWalk(path: path, fd: fd) else { return }
-        let contents = entries(fd: fd, path: path)
+        let contents = entries(fd: fd, path: path, registry: registry)
         progress.add(contents.count, bytes: contents.reduce(Int64(0)) { $0 + $1.size })
 
         var kids: [FileNode] = []
@@ -260,6 +278,7 @@ extension Scanner {
             } else {
                 let child = FileNode(name: e.name, isDirectory: e.isDir, parent: node)
                 child.size = e.size
+                child.shareKey = e.shared
                 kids.append(child)
             }
         }
@@ -309,6 +328,16 @@ final class AppModel {
     var scannedBytes: Int64 = 0        // live bytes seen during a scan
     var scanningNode: FileNode?
     var version = 0                    // bumped on tree mutation to force redraw
+    var unreadable: [String: Int32] = [:]  // directory path → errno
+    /// Used space the last full scan of a whole disk didn't find. A figure of
+    /// that moment: trashing and folder rescans leave it alone, because used
+    /// space re-read later includes whatever still sits in the Trash.
+    private(set) var notInScan: Int64?
+    /// Nothing may be trashed while a folder rescan reads the tree off the main
+    /// thread, or walks a folder whose ancestors it needs alive.
+    private(set) var isReadingTree = false
+    private(set) var isRescanningFolder = false
+    var canTrash: Bool { !isReadingTree && !isRescanningFolder }
     var previewing = false             // Quick Look panel open (tracks `selected`)
 
     var current: FileNode? { path.last ?? root }
@@ -388,7 +417,7 @@ final class AppModel {
     /// Rescan one directory atomically, keeping the old subtree visible until
     /// its replacement is complete.
     func rescan(_ node: FileNode) {
-        guard node.isDirectory, !isScanning else { return }
+        guard node.isDirectory, !isScanning, !isReadingTree else { return }
         scanGeneration += 1
         let generation = scanGeneration
         isScanning = true
@@ -400,13 +429,36 @@ final class AppModel {
         marked.removeAll()
         let progress = ScanProgress()
         let buffer = NodeBuffer()
+        isRescanningFolder = true
+        let tree = root
+        // Derived from the parent chain: resolve while the ancestors are alive.
+        let nodeURL = node.url
+        let rootPath = root?.url.path ?? nodeURL.path
+        isReadingTree = true
+        let nodePath = nodeURL.path
         scanTask = Task.detached(priority: .userInitiated) {
-            await Scanner.scanStreaming(node.url, parent: node, progress: progress) {
+            // Same accounting as the full scan: whatever the rest of the tree
+            // already carries is not charged again inside `node`. Walking a
+            // big tree takes about a second, hence off the main thread.
+            let claimed = tree?.claims(excluding: node) ?? []
+            await MainActor.run { self.isReadingTree = false }
+            if Task.isCancelled { return }
+            let registry = DirRegistry(rootPath: rootPath, claimed: claimed)
+            await Scanner.scanStreaming(nodeURL, parent: node, progress: progress,
+                                        registry: registry) {
                 buffer.append($0)
             }
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
+                // Old nodes don't keep their parents alive: drop whatever
+                // still points at them (marks can be made while scanning).
+                self.marked.removeAll()
+                self.selected = nil
+                self.hovered = nil
+                if let i = self.path.firstIndex(where: { $0 === node }) {
+                    self.path.removeSubrange((i + 1)...)
+                }
                 node.children = buffer.drain()
                 node.size = node.children.reduce(0) { $0 + $1.size }
                 var current: FileNode? = node
@@ -415,6 +467,11 @@ final class AppModel {
                     item.invalidate()
                     current = item.parent
                 }
+                let below = nodePath == "/" ? "/" : nodePath + "/"
+                self.unreadable = self.unreadable
+                    .filter { $0.key != nodePath && !$0.key.hasPrefix(below) }
+                    .merging(registry.unreadable) { _, new in new }
+                self.isRescanningFolder = false
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
@@ -442,6 +499,8 @@ final class AppModel {
         marked.removeAll()
         isScanning = false
         scanningNode = nil
+        isRescanningFolder = false
+        notInScan = nil
     }
 
     /// Root we hold a security-scoped access grant on (from the open panel), so
@@ -477,16 +536,25 @@ final class AppModel {
         scanningNode = tree
         path = []
         version += 1
+        unreadable = [:]
+        notInScan = nil
+        isRescanningFolder = false
         let progress = ScanProgress()
         let buffer = NodeBuffer()
+        let registry = DirRegistry(rootPath: url.path)
         scanTask = Task.detached(priority: .userInitiated) {
-            await Scanner.scanStreaming(url, parent: tree, progress: progress) {
+            await Scanner.scanStreaming(url, parent: tree, progress: progress,
+                                        registry: registry) {
                 buffer.append($0)
             }
             if Task.isCancelled { return }
             await MainActor.run {
                 guard self.scanGeneration == generation else { return }
                 self.attach(buffer.drain(), to: tree)   // final flush
+                self.unreadable = registry.unreadable
+                if let used = DiskVolume.used(at: url), used > tree.size {
+                    self.notInScan = used - tree.size
+                }
                 self.isScanning = false
                 self.scanningNode = nil
                 self.version += 1
@@ -520,6 +588,7 @@ final class AppModel {
         scanTask?.cancel()
         isScanning = false
         scanningNode = nil
+        isRescanningFolder = false
         // Re-grant access to the still-displayed root (the cancelled scan may
         // have swapped the security scope to a different folder).
         accessedURL?.stopAccessingSecurityScopedResource()
@@ -665,6 +734,7 @@ final class AppModel {
     /// Move every marked item to the Trash. Deepest paths first so trashing a
     /// folder never invalidates a child we haven't processed yet.
     func cleanMarked() {
+        guard canTrash else { return }
         let nodes = marked.values.sorted {
             $0.url.pathComponents.count > $1.url.pathComponents.count
         }
@@ -740,8 +810,7 @@ struct DiskVolume: Identifiable {
 
     static var all: [DiskVolume] {
         let keys: Set<URLResourceKey> = [
-            .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeNameKey,
             .volumeIsBrowsableKey, .volumeIsLocalKey,
         ]
         let urls = FileManager.default.mountedVolumeURLs(
@@ -750,12 +819,27 @@ struct DiskVolume: Identifiable {
         return urls.compactMap { url in
             guard let v = try? url.resourceValues(forKeys: keys),
                   v.volumeIsBrowsable == true, v.volumeIsLocal == true,
-                  let total = v.volumeTotalCapacity, total > 0 else { return nil }
-            let avail = v.volumeAvailableCapacityForImportantUsage
-                ?? Int64(v.volumeAvailableCapacity ?? 0)
+                  let (total, used) = space(at: url) else { return nil }
             return DiskVolume(url: url, name: v.volumeName ?? url.lastPathComponent,
-                              total: Int64(total), used: Int64(total) - avail)
+                              total: total, used: used)
         }
+    }
+
+    /// Used bytes if `url` is a whole disk ("/" or a volume under /Volumes).
+    static func used(at url: URL) -> Int64? {
+        let isVolume = (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true
+        guard url.path == "/" || (url.path.hasPrefix("/Volumes/") && isVolume) else { return nil }
+        return space(at: url)?.used
+    }
+
+    /// Capacity and bytes physically in use (for APFS: the whole container).
+    /// Purgeable data counts as used, so it matches what a scan can find.
+    private static func space(at url: URL) -> (total: Int64, used: Int64)? {
+        let v = try? URL(fileURLWithPath: url.path)    // fresh URL: values are cached
+            .resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+        guard let total = v?.volumeTotalCapacity, total > 0,
+              let free = v?.volumeAvailableCapacity else { return nil }
+        return (Int64(total), Int64(total - free))
     }
 }
 

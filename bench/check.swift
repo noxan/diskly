@@ -1,0 +1,189 @@
+// App model checks, run by bench/check.sh against an empty volume.
+import Foundation
+
+let volume = URL(fileURLWithPath: CommandLine.arguments[1])
+let model = AppModel()
+let files = FileManager.default
+
+func check(_ ok: Bool, _ what: String) {
+    if !ok { print("FAIL \(what)"); exit(1) }
+}
+func settle() async {
+    while model.isScanning || model.isReadingTree { try? await Task.sleep(for: .milliseconds(20)) }
+}
+func child(_ name: String) -> FileNode { model.root!.children.first { $0.name == name }! }
+
+for dir in ["a", "b"] {
+    try files.createDirectory(at: volume.appending(path: dir), withIntermediateDirectories: true)
+}
+try Data(repeating: 1, count: 4 << 20).write(to: volume.appending(path: "a/shared"))
+try files.copyItem(at: volume.appending(path: "a/shared"), to: volume.appending(path: "b/clone"))
+try Data(repeating: 2, count: 8 << 20).write(to: volume.appending(path: "big"))
+
+// Cancelled scan, then a rescan: a partial tree has no remainder.
+model.scan(dropped: volume)
+model.cancelScan()
+model.rescan(model.root!)
+await settle()
+check(model.notInScan == nil, "remainder after a cancelled scan")
+
+model.scan(dropped: volume)
+await settle()
+let total = model.root!.size, gap = model.notInScan
+check(gap != nil, "no remainder on a whole disk")
+
+// A folder rescan doesn't charge shared data again, and the tree can't be
+// mutated while it is being read.
+for name in ["a", "b", "a"] {
+    model.rescan(child(name))
+    model.toggleMark(child("big"))
+    model.cleanMarked()
+    check(files.fileExists(atPath: volume.appending(path: "big").path), "trashed during tree read")
+    model.clearMarks()
+    await settle()
+    check(model.root!.size == total, "total changed by rescanning \(name)")
+}
+
+// Trashing leaves the remainder alone, also after rescanning another folder and
+// after the Trash is emptied.
+let before = model.notInScan
+model.toggleMark(child("big"))
+model.cleanMarked()
+check(model.lastError == nil, model.lastError ?? "")
+check(model.root!.size == total - 8 << 20, "size after trashing")
+for emptied in [false, true] {
+    if emptied {
+        let trash = volume.appending(path: ".Trashes/\(getuid())")
+        for name in try files.contentsOfDirectory(atPath: trash.path) {
+            try files.removeItem(at: trash.appending(path: name))
+        }
+    }
+    model.rescan(child("a"))
+    await settle()
+    check(model.notInScan == before, "remainder moved by a rescan, Trash emptied: \(emptied)")
+}
+
+// Empty the volume, then fill it for the folder rescan cases.
+func reset(_ dirs: [String]) throws {
+    for name in try files.contentsOfDirectory(atPath: volume.path) where !name.hasPrefix(".") {
+        try files.removeItem(at: volume.appending(path: name))
+    }
+    for dir in dirs {
+        try files.createDirectory(at: volume.appending(path: dir), withIntermediateDirectories: true)
+    }
+}
+func write(_ path: String, mib: Int) throws {
+    try Data(repeating: 7, count: mib << 20).write(to: volume.appending(path: path))
+}
+func fullScan() async -> Int64 {
+    model.scan(dropped: volume)
+    await settle()
+    return model.root!.size
+}
+func rescan(_ name: String) async -> Int64 {
+    model.rescan(child(name))
+    await settle()
+    return model.root!.size
+}
+
+// A hardlinked file that grew is still the same file: rescanning the folder
+// that shows 0 must not charge it again.
+try reset(["a", "b"])
+try write("a/file", mib: 10)
+try files.linkItem(at: volume.appending(path: "a/file"), to: volume.appending(path: "b/link"))
+let linked = await fullScan()
+let zeroed = child("a").size == 0 ? "a" : "b", charged = zeroed == "a" ? "b" : "a"
+let handle = try FileHandle(forWritingTo: volume.appending(path: "a/file"))
+try handle.seekToEnd()
+try handle.write(contentsOf: Data(repeating: 8, count: 2 << 20))
+try handle.close()
+check(await rescan(zeroed) == linked, "grown hardlink charged twice")
+let now = linked + 2 << 20
+_ = await rescan(charged)
+check(await rescan(zeroed) == now, "folder rescans differ from the files")
+check(await fullScan() == now, "full scan of the grown hardlink")
+
+// Clones of different sizes: rescanning either folder matches the full scan.
+try reset(["a", "b"])
+try write("a/file", mib: 10)
+try files.copyItem(at: volume.appending(path: "a/file"), to: volume.appending(path: "b/clone"))
+let fork = [UInt8](repeating: 9, count: 8 << 20)
+check(setxattr(volume.appending(path: "b/clone").path, "com.apple.ResourceFork",
+               fork, fork.count, 0, 0) == 0, "resource fork")
+let grown = await fullScan()
+check(grown >= 28 << 20, "grown clone undercounted")
+for name in ["a", "b", "a"] {
+    check(await rescan(name) == grown, "rescanning \(name) differs from the full scan")
+}
+
+// Trashing a parent of the folder being rescanned, after the read phase.
+try reset(["outer/inner"])
+for i in 0..<20_000 {
+    files.createFile(atPath: volume.appending(path: "outer/inner/\(i)").path, contents: nil)
+}
+_ = await fullScan()
+model.rescan(child("outer").children[0])
+while model.isReadingTree { await Task.yield() }
+check(model.isScanning, "rescan finished before the trash attempt")
+model.toggleMark(child("outer"))
+model.cleanMarked()
+check(files.fileExists(atPath: volume.appending(path: "outer").path), "trashed during folder rescan")
+model.clearMarks()
+await settle()
+model.toggleMark(child("outer"))          // and afterwards it works again
+model.cleanMarked()
+check(!files.fileExists(atPath: volume.appending(path: "outer").path),
+      model.lastError ?? "trash still blocked after the rescan")
+
+// Marks, selection and drill-down made while a folder is being rescanned point
+// at nodes the rescan replaces. They're dropped, for deep items and direct ones.
+try reset(["p/x/y"])
+try write("p/x/y/f", mib: 1)
+try write("p/g", mib: 2)
+let marking = await fullScan()
+// By name from the root each time: holding old nodes here would hide a crash.
+func node(_ names: String...) -> FileNode {
+    names.reduce(model.root!) { dir, name in dir.children.first { $0.name == name }! }
+}
+for names in [["p", "x", "y", "f"], ["p", "g"]] {
+    model.rescan(node("p"))
+    model.drill(into: node("p"))
+    // Drilling deeper keeps the old nodes alive, which would hide the crash.
+    if names.count == 2 { model.drill(into: node("p", "x")) }
+    model.selected = names.count == 2 ? node("p", "g") : node("p", "x", "y", "f")
+    model.toggleMark(model.selected!)
+    await settle()
+    model.cleanMarked()
+    let file = names.joined(separator: "/")
+    check(files.fileExists(atPath: volume.appending(path: file).path), "trashed a stale mark: \(file)")
+    check(model.root!.size == marking, "total after a stale mark: \(file)")
+    check(model.selected == nil && model.current === node("p"), "stale selection or folder: \(file)")
+    model.navigate(to: nil)
+}
+
+// Cloud-only folders we refuse to download are not "unreadable".
+let registry = DirRegistry(rootPath: "/")
+registry.failed("/cloud", EDEADLK)
+check(registry.unreadable.isEmpty, "EDEADLK counted as unreadable")
+
+// Each (clone id, size) and each hardlinked file counts once, in any order:
+// an unrelated file reusing a clone's id is charged in full.
+func charge(_ files: [(size: Int64, link: UInt64)]) -> Int64 {
+    var entries = files.map {
+        Scanner.DirEntry(name: "f", isDir: false, isLink: false, size: $0.size,
+                         shared: ShareKey(dev: 1, clone: 1, link: $0.link))
+    }
+    DirRegistry(rootPath: "/").charge(&entries)
+    return entries.reduce(0) { $0 + $1.size }
+}
+for sizes: [Int64] in [[4, 10], [10, 4], [4, 4, 10], [10, 4, 4]] {
+    check(charge(sizes.map { ($0, 0) }) == 14, "id reuse in order \(sizes)")
+}
+for sizes: [Int64] in [[4, 6, 4], [6, 4, 4], [4, 4, 6]] {
+    check(charge(sizes.map { ($0, 0) }) == 10, "three files in order \(sizes)")
+}
+for links: [UInt64] in [[2, 0], [0, 2], [2, 2, 0], [0, 2, 2]] {
+    check(charge(links.map { (4, $0) }) == 4, "hardlinked clone in order \(links)")
+}
+
+print("ok: cancelled scan, folder rescan, trash, hardlinks, clones, id reuse, crash")

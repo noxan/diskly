@@ -354,6 +354,7 @@ private struct Sidebar: View {
             }
             .listStyle(.inset)
             .onKeyPress(.space) { model.togglePreview(); return .handled }
+            .safeAreaInset(edge: .bottom) { ScanNotes(model: model) }
         } else {
             ContentUnavailableView {
                 Label("No folder scanned", systemImage: "internaldrive")
@@ -368,6 +369,51 @@ private struct Sidebar: View {
 
     @ViewBuilder private func rowMenu(_ node: FileNode) -> some View {
         nodeContextMenu(model, node)
+    }
+}
+
+/// What the totals leave out. Deliberately not list rows: nothing here can be
+/// selected, marked, or trashed.
+private struct ScanNotes: View {
+    let model: AppModel
+
+    var body: some View {
+        let gap = model.current === model.root && !model.isScanning ? model.notInScan : nil
+        let unreadable = model.isScanning ? 0 : model.unreadable.count
+        if gap != nil || unreadable > 0 {
+            VStack(alignment: .leading, spacing: 8) {
+                if let gap {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Not in scan")
+                            Spacer()
+                            Text(gap.byteString).monospacedDigit()
+                        }
+                        Text("Used on this disk, but not found by the last full scan.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if unreadable > 0 {
+                    Label("^[\(unreadable) folder](inflect: true) couldn't be read",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                    // EPERM is macOS privacy protection; EACCES is plain file
+                    // permissions, which Full Disk Access doesn't change.
+                    if model.unreadable.values.contains(EPERM) {
+                        Button("Open Full Disk Access Settings…") {
+                            NSWorkspace.shared.open(URL(string:
+                                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+        }
     }
 }
 
@@ -529,6 +575,7 @@ private struct CleanupBar: View {
             Button("Move to Trash") { model.cleanMarked() }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .disabled(!model.canTrash)
         }
         .padding(.horizontal, 14)
         .frame(height: 44)

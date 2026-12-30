@@ -5,6 +5,16 @@
 ### Added
 - `diskly` command-line tool, bundled in Diskly.app (or `make cli`): size breakdown with bar chart or JSON, for shells and agents; see `diskly --help`
 - cleanup targets for Ardia and Zen browser caches, Codex runtimes, and the Photos search index (Photos must be quit)
+- "Not in scan" entry on whole-disk scans: used space the scan did not find in files
+- count of unreadable folders (cloud-only ones excluded), with a shortcut to Full Disk Access settings; `diskly --json` reports it as `unreadable`
+
+### Changed
+- disk rows on the welcome screen count purgeable space as used, matching what scans are compared against
+
+### Fixed
+- crashes and wrong totals when trashing items during or right after a folder rescan
+- APFS clones (e.g. bun's `node_modules`) and hardlinks count once instead of once per copy
+- network mounts, grafted system images and, on `/` scans, other mounted disk images no longer inflate totals
 
 ## v0.11.0 — 2026-11-02
 

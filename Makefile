@@ -41,7 +41,10 @@ ZIP_DIST  = $(APP)-dist.zip
 BENCH_BIN   = bench/bench
 BENCH_PATH ?= ~/Library
 
-.PHONY: share dist sign notarize staple verify clean build zip open bench cli
+.PHONY: share dist sign notarize staple verify clean build zip open bench cli check
+
+check:
+	./bench/check.sh
 
 bench: $(BENCH_BIN)
 	./$(BENCH_BIN) "$(BENCH_PATH)"
