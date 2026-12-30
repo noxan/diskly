@@ -85,14 +85,14 @@ private struct Toolbar: ToolbarContent {
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: $mode) {
                     ForEach(ViewMode.allCases) { m in
-                        Label(m.title, systemImage: m.icon)
-                            .labelStyle(.iconOnly)
-                            .help(m.title)
+                        // AppKit reads a segment's name off its image, nothing else.
+                        Image(nsImage: NSImage(systemSymbolName: m.icon,
+                                               accessibilityDescription: m.title)!)
+                            .help(m.help)
                             .tag(m)
                     }
                 }
                 .pickerStyle(.segmented)
-                .help("View: Sunburst, Map, Columns, Largest Files (⌘1–4)")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.rescan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }

@@ -39,6 +39,8 @@ enum ViewMode: String, CaseIterable, Identifiable {
         case .largest: "4"
         }
     }
+
+    var help: String { "\(title) (⌘\(shortcut.character))" }
 }
 
 /// View menu entries, Cmd-1...4.
