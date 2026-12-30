@@ -56,7 +56,7 @@ struct Welcome: View {
             }
             HomeRow(icon: "sparkles", title: "Clean Up", button: "Review",
                     help: "Review what can be cleaned up", action: cleanUp) {
-                Text("Clear caches of developer tools, browsers and other apps")
+                Text("Clear caches of browsers, apps and developer tools")
             }
         }
         .frame(width: 420)
@@ -90,7 +90,7 @@ private struct HomeRow<Detail: View>: View {
                 }
                 detail.font(.caption).foregroundStyle(.secondary)
             }
-            Button(action: action) { Text(button).frame(minWidth: 52) }
+            Button(action: action) { Text(button).frame(minWidth: 58) }
                 .keyboardShortcut(isDefault ? .defaultAction : nil)
                 .help(help)
                 .accessibilityLabel(help)
