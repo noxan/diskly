@@ -56,7 +56,7 @@ struct Welcome: View {
             }
             HomeRow(icon: "sparkles", title: "Clean Up", button: "Review",
                     help: "Review what can be cleaned up", action: cleanUp) {
-                Text("Clear caches of developer tools and browsers")
+                Text("Clear caches of developer tools, browsers and other apps")
             }
         }
         .frame(width: 420)
