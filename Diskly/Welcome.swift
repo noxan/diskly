@@ -59,8 +59,13 @@ struct Welcome: View {
 
     private var side: some View {
         VStack(spacing: 0) {
+            // Not a section header: that comes with a rule and its own bar.
+            Text("Scan").font(.headline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 18).padding(.top, 14)
+                .accessibilityAddTraits(.isHeader)
             List(selection: $selection) {
-                Section("Scan") {
+                Group {
                     ForEach(disks) { disk in
                         let row = Row.disk(disk.url)
                         PlaceRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive",
@@ -93,7 +98,7 @@ struct Welcome: View {
                      hover: { selection = nil }, action: cleanUp) {
                 Text("Clean Up…")
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 16).padding(.vertical, 6)
         }
     }
 }

@@ -132,16 +132,12 @@ struct DiskRing: View {
         GeometryReader { geo in
             let radius = Sunburst.radius(in: geo.size)
             Button(action: action) {
-                ZStack {
-                    SunburstCanvas(key: "\(disk.url)|\(space.capacity)|\(space.used)", slices: [],
-                                   reserved: space.unscanned.reserved, markedIDs: [])
-                        .equatable()
-                    DiskCentre(disk: disk, diameter: radius * Sunburst.radii[0] * 2,
-                               hovering: hovering)
-                }
-                .contentShape(Circle())
+                SunburstCanvas(key: "\(disk.url)|\(space.capacity)|\(space.used)", slices: [],
+                               reserved: space.unscanned.reserved, markedIDs: [])
+                    .equatable()
             }
-            .buttonStyle(RingStyle())
+            .buttonStyle(RingStyle(disk: disk, diameter: radius * Sunburst.radii[0] * 2,
+                                   hovering: hovering))
             // By distance: a hover area is the square.
             .onContinuousHover { phase in
                 if case .active(let p) = phase {
@@ -157,34 +153,25 @@ struct DiskRing: View {
     }
 }
 
-private struct DiskCentre: View {
-    @Environment(\.ringPressed) private var pressed
+/// The filled centre says that the ring is a button, and shows hover and press.
+private struct RingStyle: ButtonStyle {
     let disk: DiskVolume
     let diameter: CGFloat
     let hovering: Bool
 
-    var body: some View {
+    func makeBody(configuration: Configuration) -> some View {
         ZStack {
+            configuration.label
             Circle().fill(Color.accentColor)
-                .brightness(pressed ? -0.12 : hovering ? 0.08 : 0)
+                .brightness(configuration.isPressed ? -0.12 : hovering ? 0.08 : 0)
                 .frame(width: diameter * 0.92, height: diameter * 0.92)
             CentreInfo(headline: "Scan", name: disk.name,
                        detail: "\(disk.used.byteString) of \(disk.total.byteString)",
                        secondary: AnyShapeStyle(.white.opacity(0.85)), diameter: diameter)
                 .foregroundStyle(.white)
         }
+        .contentShape(Circle())
     }
-}
-
-/// No chrome, and the press is the centre's to show.
-private struct RingStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.environment(\.ringPressed, configuration.isPressed)
-    }
-}
-
-extension EnvironmentValues {
-    @Entry fileprivate var ringPressed = false
 }
 
 // MARK: - Chart
