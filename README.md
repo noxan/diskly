@@ -91,6 +91,8 @@ right-click Diskly in Applications → **Open** → **Open** in the prompt, or g
   Move to Trash together.
 - **Fast scans** — directories scanned in parallel across cores, with a live item
   count and Cancel.
+- **Live preview** — the views fill in while the scan runs. On a whole disk, what
+  is still unscanned and what is free hold their place from the start.
 - **Automatic updates** — checks for new versions in the background and offers to
   install on quit (via [Sparkle](https://sparkle-project.org)). A "Check for
   Updates…" item lives in the app menu.
