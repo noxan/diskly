@@ -27,10 +27,10 @@ struct Welcome: View {
     }
 
     private var content: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             VStack(spacing: 4) {
                 Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 96, height: 96)
+                    .resizable().frame(width: 72, height: 72)
                     .accessibilityHidden(true)
                 Text("Diskly").font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
@@ -38,58 +38,84 @@ struct Welcome: View {
             }
             VStack(spacing: 8) {
                 ForEach(disks) { disk in
-                    DiskRow(disk: disk, isDefault: disk.id == disks.first?.id) { model.scan(disk.url) }
+                    HomeRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive",
+                            title: disk.name, trailing: disk.freeText,
+                            button: "Scan", help: "Scan \(disk.name)",
+                            isDefault: disk.id == disks.first?.id) {
+                        model.scan(disk.url)
+                    } detail: {
+                        CapacityBar(fraction: disk.fraction)
+                    }
+                }
+                HomeRow(icon: "folder", title: "Other folder", button: "Choose…",
+                        help: "Choose a folder to scan (⌘O)") {
+                    model.open()
+                } detail: {
+                    Text("Or drop one anywhere in this window")
                 }
             }
-            VStack(spacing: 12) {
-                Button("Choose Other…") { model.open() }
-                    .controlSize(.large)
-                    .help("Choose a folder to scan (⌘O)")
-                Button("Clean Up…", action: cleanUp)
-                    .buttonStyle(.link)
-                    .help("Free up space by clearing caches")
+            HomeRow(icon: "sparkles", title: "Clean Up", button: "Review",
+                    help: "Review what can be cleaned up", action: cleanUp) {
+                Text("Clear caches of developer tools and browsers")
             }
         }
         .frame(width: 420)
-        .padding(20)
+        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 }
 
-private struct DiskRow: View {
-    let disk: DiskVolume
-    let isDefault: Bool     // Return scans it
-    let scan: () -> Void
+/// One card of the home screen: what it is, and a button at the end.
+private struct HomeRow<Detail: View>: View {
+    let icon: String
+    let title: String
+    var trailing = ""
+    let button: String
+    let help: String        // what the button does
+    var isDefault = false   // Return presses it
+    let action: () -> Void
+    @ViewBuilder let detail: Detail
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: disk.url.path == "/" ? "internaldrive" : "externaldrive")
+            Image(systemName: icon)
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(disk.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text("\((disk.total - disk.used).byteString) free of \(disk.total.byteString)")
-                        .font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+                    Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
                 }
-                GeometryReader { g in
-                    Capsule().fill(.quaternary)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(disk.fraction > 0.9 ? Color.red : Color.accentColor)
-                                .frame(width: max(3, g.size.width * disk.fraction))
-                        }
-                }
-                .frame(height: 6)
-                .accessibilityHidden(true)
+                detail.font(.caption).foregroundStyle(.secondary)
             }
-            Button("Scan", action: scan)
+            Button(action: action) { Text(button).frame(minWidth: 52) }
                 .keyboardShortcut(isDefault ? .defaultAction : nil)
-                .help("Scan \(disk.name)")
-                .accessibilityLabel("Scan \(disk.name)")
+                .help(help)
+                .accessibilityLabel(help)
         }
         .padding(12)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
+}
+
+private struct CapacityBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { g in
+            Capsule().fill(.quaternary)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(fraction > 0.9 ? Color.red : Color.accentColor)
+                        .frame(width: max(3, g.size.width * fraction))
+                }
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
+    }
+}
+
+private extension DiskVolume {
+    var freeText: String { "\((total - used).byteString) free of \(total.byteString)" }
 }
