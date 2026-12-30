@@ -263,8 +263,7 @@ private struct SunburstChart: View {
                 }
                 .accessibilityElement()
                 .accessibilityLabel(summary)
-                // Old and new text cross-fade in place.
-                ZStack { centre(diameter: radius * Sunburst.radii[0] * 2) }
+                centre(diameter: radius * Sunburst.radii[0] * 2)
                     .animation(model.isScanning ? nil : .easeInOut(duration: reduceMotion ? 0.15 : 0.3),
                                value: folder.id)
             }
@@ -281,7 +280,7 @@ private struct SunburstChart: View {
     }
 
     /// The current folder. Below the top level it is also the way up.
-    @ViewBuilder private func centre(diameter: CGFloat) -> some View {
+    private func centre(diameter: CGFloat) -> some View {
         let text = VStack(spacing: 2) {
             Text(model.sizeText(folder)).font(.title.weight(.bold)).monospacedDigit()
             Text(folder.title).foregroundStyle(.secondary)
@@ -293,34 +292,37 @@ private struct SunburstChart: View {
         }
         .minimumScaleFactor(0.5)
         .frame(width: diameter * 0.8)
-        let info = ZStack { text.id(folder.id).transition(.opacity) }
-
-        if let parent = model.breadcrumbs.dropLast().last {
-            let up = "Up to \(parent.name)"
-            Button {
-                overCentre = false
-                model.goUp()
-                model.selected = nil
-                focusList()
-            } label: {
-                // Over the text, taking no room: name and size never move.
-                info.overlay(alignment: .top) {
-                    // Opacity, not `if`: that would drop the alignment guide.
-                    Image(systemName: "arrow.up").font(.title.weight(.bold))
-                        .alignmentGuide(.top) { $0[.bottom] + 2 }
-                        .opacity(overCentre ? 1 : 0)
-                        .accessibilityHidden(true)
-                }
-                .frame(width: diameter, height: diameter)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(up)
-            .accessibilityLabel(up)
-        } else {
-            // Already in the chart's summary.
-            info.allowsHitTesting(false).accessibilityHidden(true)
+        let info = ZStack {
+            text.id(folder.id)
+                .transition(.modifier(active: TextSwap(shown: 0), identity: TextSwap(shown: 1)))
         }
+        let parent = model.breadcrumbs.dropLast().last
+        let up = "Up to \(parent?.name ?? "")"
+        // One button on every level, so that it takes clicks during a zoom.
+        return Button {
+            overCentre = false
+            model.goUp()
+            model.selected = nil
+            focusList()
+        } label: {
+            // Over the text, taking no room: name and size never move.
+            info.overlay(alignment: .top) {
+                // Opacity, not `if`: that would drop the alignment guide.
+                Image(systemName: "arrow.up").font(.title.weight(.bold))
+                    .alignmentGuide(.top) { $0[.bottom] + 2 }
+                    .opacity(overCentre ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .frame(width: diameter, height: diameter)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(up)
+        .accessibilityLabel(up)
+        // At the top there is no way up, and the chart's summary has the text.
+        .focusable(parent != nil, interactions: .activate)
+        .allowsHitTesting(parent != nil)
+        .accessibilityHidden(parent == nil)
     }
 
     /// Leaving a segment counts a moment later, so that the side panel doesn't
@@ -404,6 +406,17 @@ extension NSApplication {
               event.type == .leftMouseDown || event.type == .leftMouseUp else { return false }
         return event.clickCount > 1
     }
+}
+
+/// The old text is gone before the new one comes: both at once are unreadable.
+private struct TextSwap: ViewModifier, Animatable {
+    var shown: Double
+    var animatableData: Double {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func body(content: Content) -> some View { content.opacity(max(0, shown * 2 - 1)) }
 }
 
 /// The rings. Equatable so hovering never redraws them.
