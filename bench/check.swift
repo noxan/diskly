@@ -1,5 +1,6 @@
 // App model checks, run by bench/check.sh against an empty volume.
 import Foundation
+import SwiftUI
 
 let volume = URL(fileURLWithPath: CommandLine.arguments[1])
 let model = AppModel()
@@ -422,9 +423,9 @@ model.goHome()
 
 // The order and the hues on screen survive the end of the scan, a cancel and
 // drilling in and out.
-struct Look: Equatable { let shown, listed: [ObjectIdentifier]; let hues: [ObjectIdentifier: Int] }
-func look(_ folders: [FileNode]) -> [Look] {
-    folders.map { Look(shown: model.shown($0).map(\.id), listed: model.listed($0).map(\.id), hues: model.hues($0)) }
+struct Listing: Equatable { let shown, listed: [ObjectIdentifier]; let hues: [ObjectIdentifier: Int] }
+func look(_ folders: [FileNode]) -> [Listing] {
+    folders.map { Listing(shown: model.shown($0).map(\.id), listed: model.listed($0).map(\.id), hues: model.hues($0)) }
 }
 /// Arrival order differs from size order in all three folders.
 func liveTree() -> [FileNode] {
@@ -550,4 +551,72 @@ for trash in [false, true] {
     model.goHome()
 }
 
-print("ok: cancelled scan, folder rescan, trash, hardlinks, clones, id reuse, crash, shared, largest, nested marks")
+// Sunburst zoom: it starts as one chart and ends as the other.
+model.goHome()
+let chartRoot = model.begin(volume, disk: DiskSpace(capacity: 100_000, used: 90_000))
+let outer = add(chartRoot, "outer", 0, isDirectory: true)
+let inner = add(outer, "inner", 0, isDirectory: true)
+let innermost = add(inner, "innermost", 0, isDirectory: true)
+_ = add(innermost, "leaf", 8_000)
+_ = add(inner, "beside", 4_000)
+_ = add(outer, "more", 6_000)
+let sibling = add(chartRoot, "sibling", 0, isDirectory: true)
+_ = add(sibling, "one", 20_000)
+let dust = add(chartRoot, "dust", 0, isDirectory: true)
+_ = add(dust, "speck", 40)
+_ = add(chartRoot, "mote", 30)
+_ = model.shown(chartRoot)      // drawn while live: small items share an "Other"
+model.finish(step, unreadable: [:])
+let lumped = model.shown(chartRoot).last!
+check(lumped.isAggregate && lumped.children.contains(dust), "no Other to zoom into")
+
+func chart(_ folder: FileNode) -> [Arc] {
+    let parts = model.parts(of: folder)
+    return Sunburst.arcs(Sunburst.slices(of: folder, model, found: parts.found), parts.reserved,
+                         marked: [], EnvironmentValues())
+}
+func zoom(_ old: FileNode, _ new: FileNode, from: [Arc]? = nil) -> Zoom {
+    Sunburst.zoom(from: from ?? chart(old), of: old, to: chart(new), of: new, model, reduceMotion: false)
+}
+func seen(_ arcs: [Arc]) -> [Arc] { arcs.filter { $0.look.alpha > 0 } }
+func same(_ a: [Arc], _ b: [Arc]) -> Bool {
+    a.count == b.count && a.allSatisfy { x in b.contains { $0.key == x.key && $0.look == x.look } }
+}
+func close(_ a: Look, _ b: Look) -> Bool {
+    func numbers(_ l: Look) -> [Double] { [l.start, l.end, l.inner, l.outer, l.line, l.alpha] }
+    func colors(_ c: Color.Resolved) -> [Float] { [c.red, c.green, c.blue, c.opacity] }
+    return zip(numbers(a), numbers(b)).allSatisfy { abs($0 - $1) < 1e-9 }
+        && zip(colors(a.color), colors(b.color)).allSatisfy { abs($0 - $1) < 1e-6 }
+}
+check(chart(chartRoot).contains { $0.key == .space(.free) }, "no reserved part to zoom")
+for (what, old, new): (String, FileNode, FileNode) in [
+    ("in", chartRoot, outer), ("in from a folder", outer, inner), ("two levels", chartRoot, inner),
+    ("into Other", chartRoot, lumped), ("through Other", chartRoot, dust),
+    ("out of Other's folder", dust, lumped), ("unrelated", outer, sibling),
+] {
+    for (from, to) in [(old, new), (new, old)] {
+        let z = zoom(from, to)
+        check(same(seen(z.arcs(at: 0)), chart(from)), "zoom \(what): first frame")
+        check(same(seen(z.arcs(at: 1)), chart(to)), "zoom \(what): last frame")
+        let half = seen(z.arcs(at: 0.4))
+        check(same(seen(zoom(to, chartRoot, from: half).arcs(at: 0)), half), "zoom \(what): retarget")
+    }
+    if what == "unrelated" { continue }
+    let there = zoom(old, new), back = zoom(new, old)
+    for t in [0, 0.25, 0.4, 0.5, 1] {
+        let a = there.arcs(at: t), b = back.arcs(at: 1 - t)
+        check(a.count == b.count && a.allSatisfy { x in b.contains { $0.key == x.key && close($0.look, x.look) } },
+              "zoom \(what): out is not in reversed at \(t)")
+    }
+}
+// The folder opened shrinks into the hole.
+let opened = zoom(chartRoot, outer).arcs(at: 1).first { $0.key == .node(outer.id) }!
+check(opened.slot == Slot(ring: -1, start: 0, end: 1) && opened.look.alpha == 0, "opened folder: \(opened.slot)")
+// Frames count at most 1/30 s each, and a date only once.
+let timed = zoom(chartRoot, outer), start = Date()
+check(timed.advance(to: start) == 0, "first frame progress")
+let slow = timed.advance(to: start + 5)
+check(slow < 0.2 && timed.advance(to: start + 5) == slow, "slow frame: \(slow)")
+model.goHome()
+
+print("ok: cancelled scan, folder rescan, trash, hardlinks, clones, id reuse, crash, shared, largest, nested marks, sunburst zoom")

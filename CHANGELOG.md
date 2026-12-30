@@ -7,6 +7,7 @@
 - cleanup targets for Ardia and Zen browser caches, Codex runtimes, and the Photos search index (Photos must be quit)
 - Home button in the toolbar, back to the home screen
 - File menu: Choose Folder (⌘O) and Open Recent
+- sunburst: an animated zoom into and out of folders (a short cross-fade with Reduce Motion)
 - four ways to look at a scan, picked in the toolbar, the View menu or with ⌘1–4: Sunburst (default, with a list beside it), a two-level Map, Columns and Largest Files
 - live preview of a running scan: folders fill in as they are walked, with fixed order and colours, and a whole disk shows its not yet scanned and free space from the start (Move to Trash waits for the scan to finish)
 - "Shared" rows for folders and files whose data is counted elsewhere

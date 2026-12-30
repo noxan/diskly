@@ -36,5 +36,5 @@ hdiutil create -quiet -size 100m -fs APFS -volname "${vol##*/}" "$t/vol.dmg"
 hdiutil attach -quiet -nobrowse "$t/vol.dmg"
 cp bench/check.swift "$t/main.swift"    # top-level code needs this name
 swiftc -swift-version 5 -default-isolation MainActor -enable-upcoming-feature NonisolatedNonsendingByDefault \
-  "$t/main.swift" Diskly/Model.swift Diskly/Scanner.swift Diskly/Reclaimed.swift -o "$t/modelcheck"
+  "$t/main.swift" $(ls Diskly/*.swift | grep -v -e DisklyApp -e UpdaterController) -o "$t/modelcheck"
 "$t/modelcheck" "$vol"
