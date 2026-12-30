@@ -362,6 +362,18 @@ model.cancelScan()
 check(model.reserved(for: model.root!).map(\.name) == ["Not scanned", "Free space"], "cancelled")
 model.goHome()
 
+// Home's ring is the first frame of a scan of the same disk, and leaving a
+// scan forgets its unreadable folders.
+let home = DiskSpace(capacity: 100, used: 60)
+let first = model.parts(of: model.begin(volume, disk: home))
+func shares(_ parts: DiskSpace.Parts) -> [String] {
+    ["\(parts.found)"] + parts.reserved.map { "\($0.space.kind) \($0.from) \($0.to)" }
+}
+check(shares(first) == shares(home.unscanned), "home ring: \(shares(home.unscanned)), scan \(shares(first))")
+model.finish(step, unreadable: ["/x": EACCES])
+model.goHome()
+check(model.unreadable.isEmpty, "unreadable kept at home")
+
 // Fixed order while live: an item keeps the place it got, later ones follow it,
 // small ones share one "Other". Size order returns at the end.
 let live = model.begin(volume, disk: DiskSpace(capacity: 100_000, used: 90_000))
