@@ -1038,6 +1038,7 @@ final class AppModel {
 
     /// Pop the navigation stack back to `node` (a breadcrumb), or to root if nil.
     func navigate(to node: FileNode?) {
+        hovered = nil
         guard let node else { path = []; selected = nil; return }
         if let i = path.firstIndex(where: { $0 === node }) {
             path.removeSubrange((i + 1)...)

@@ -19,8 +19,10 @@ struct SunburstView: View {
                 SunburstChart(model: model, folder: folder) { listFocused = true }
                     .padding(20)
                 Legend(model: model, folder: folder, focused: $listFocused)
+                    .overlay { HoverPanel(model: model, folder: folder) }
                     .frame(width: 320)
             }
+            .onDisappear { model.hovered = nil }
         }
     }
 }
@@ -102,6 +104,7 @@ private struct SunburstChart: View {
     let focusList: () -> Void
 
     @State private var cache = SliceCache()
+    @State private var clearing: Task<Void, Never>?
 
     var body: some View {
         let (key, slices) = cache.slices(folder, model)
@@ -132,10 +135,8 @@ private struct SunburstChart: View {
                     }
                 })
                 .onContinuousHover { phase in
-                    let node: FileNode? = if case .active(let p) = phase {
-                        hit(slices, p, center, radius)?.node
-                    } else { nil }
-                    if model.hovered !== node { model.hovered = node }
+                    if case .active(let p) = phase { hover(hit(slices, p, center, radius)?.node) }
+                    else { hover(nil) }
                 }
                 .contextMenu {
                     if let target = model.hovered { nodeContextMenu(model, target) }
@@ -182,6 +183,23 @@ private struct SunburstChart: View {
         } else {
             // Already in the chart's summary.
             info.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
+    /// Leaving a segment counts a moment later, so that the side panel doesn't
+    /// flicker over gaps and slivers.
+    private func hover(_ node: FileNode?) {
+        if let node {
+            clearing?.cancel()
+            clearing = nil
+            if model.hovered !== node { model.hovered = node }
+        } else if model.hovered != nil, clearing == nil {
+            clearing = Task {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                model.hovered = nil
+                clearing = nil
+            }
         }
     }
 
@@ -315,6 +333,60 @@ private struct Legend: View {
             if !reserved.isEmpty {
                 Divider()
                 ReservedRows(spaces: reserved).padding(.horizontal, 18).padding(.vertical, 10)
+            }
+        }
+    }
+}
+
+// MARK: - Hover
+
+/// What is under the pointer, laid over the list, which stays as it is.
+private struct HoverPanel: View {
+    let model: AppModel
+    let folder: FileNode
+
+    private static let rowHeight: CGFloat = 24
+
+    var body: some View {
+        let _ = model.version       // sizes grow during a scan
+        if let node = model.hovered {
+            // The hue the chart paints its contents in.
+            let top = FileNode.standIn(for: node, among: model.shown(folder))
+            let color = Palette.color(top.flatMap { model.hues(folder)[$0.id] })
+            VStack(alignment: .leading, spacing: 2) {
+                Text(node.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(model.sizeText(node)).font(.title2.weight(.bold)).monospacedDigit()
+                if node.isDirectory {
+                    GeometryReader { geo in
+                        rows(model.shown(node), fit: Int(geo.size.height / Self.rowHeight), color: color)
+                    }
+                    .padding(.top, 8)
+                } else {
+                    Text("in \(node.parent?.name ?? "")").foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// Only as many rows as fit: a folder can hold 100k items.
+    private func rows(_ items: [FileNode], fit: Int, color: Color) -> some View {
+        let room = max(1, min(40, fit))
+        let count = items.count <= room ? items.count : room - 1
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(items.prefix(count)) { item in
+                NodeRow(node: item, marked: model.isDoomed(item)) { LegendDot(color: color) }
+                    .frame(height: Self.rowHeight)
+            }
+            if count < items.count {
+                Text("and \((items.count - count).formatted()) more").foregroundStyle(.secondary)
+                    .frame(height: Self.rowHeight)
             }
         }
     }
