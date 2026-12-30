@@ -239,13 +239,17 @@ struct MapView: View {
             model.selected = tiles.first?.node
             return .handled
         }
+        // Distance ahead, plus the gap sideways (none while the two overlap:
+        // a wide folder header is level with everything under it).
         func score(_ r: CGRect) -> CGFloat {
             let dx = abs(r.midX - from.midX), dy = abs(r.midY - from.midY)
+            let gapX = max(0, max(r.minX - from.maxX, from.minX - r.maxX))
+            let gapY = max(0, max(r.minY - from.maxY, from.minY - r.maxY))
             switch dir {
             case .left, .right:
-                return dx + 2 * dy + (r.maxY > from.minY && r.minY < from.maxY ? 0 : 10_000)
+                return dx + 0.1 * dy + (r.maxY > from.minY && r.minY < from.maxY ? 0 : 10_000 + gapY)
             case .up, .down:
-                return dy + 2 * dx + (r.maxX > from.minX && r.minX < from.maxX ? 0 : 10_000)
+                return dy + 0.1 * dx + (r.maxX > from.minX && r.minX < from.maxX ? 0 : 10_000 + gapX)
             }
         }
         let next = tiles.filter {
