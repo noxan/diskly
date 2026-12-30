@@ -17,7 +17,7 @@ struct ContentView: View {
                 if showingCleanup {
                     CleanupView(model: model)
                 } else if model.root == nil {
-                    Welcome(model: model)
+                    Welcome(model: model) { showingCleanup = true }
                 } else {
                     ScanView(model: model, mode: mode)
                 }
@@ -28,19 +28,12 @@ struct ContentView: View {
                 PreviewPanel(model: model, node: node)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
-
-            if model.root == nil && !showingCleanup {
-                CleanupPreview { showingCleanup = true }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: .bottomTrailing)
-            }
         }
         .animation(.easeInOut(duration: 0.18), value: model.previewing)
         .toolbar {
             Toolbar(model: model, mode: $mode, showingCleanup: $showingCleanup)
         }
-        .navigationTitle(model.current?.name ?? "Disk Usage")
+        .navigationTitle(model.current?.name ?? "Diskly")
         .navigationSubtitle(showingCleanup ? "" : subtitle)
         .alert("Trash failed", isPresented: Binding(
             get: { model.lastError != nil },
@@ -59,158 +52,6 @@ struct ContentView: View {
         guard let current = model.current else { return "" }
         return model.scanningNode === current
             ? model.scannedBytes.byteStringFixed : current.size.byteString
-    }
-}
-
-// MARK: - Welcome (no folder scanned)
-
-private struct Welcome: View {
-    @Bindable var model: AppModel
-    @State private var dropping = false
-    // Recomputed on mount/unmount — `DiskVolume.all` is a plain filesystem
-    // read, so nothing would redraw the list when a disk is ejected.
-    @State private var disks = DiskVolume.all
-
-    // 4 quick-location buttons + 3 gaps — recents box matches this width.
-    private let columnWidth: CGFloat = 4 * 80 + 3 * 10
-
-    var body: some View {
-        Group {
-            if model.isScanning {
-                VStack(spacing: 14) {
-                    ProgressView("Scanning… \(model.scannedCount.formatted()) items")
-                        .controlSize(.large)
-                    Button("Cancel") { model.cancelScan() }
-                        .keyboardShortcut(.cancelAction)
-                }
-            } else {
-                content
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(dropping ? Color.accentColor.opacity(0.08) : .clear)
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first else { return false }
-            model.scan(dropped: url)
-            return true
-        } isTargeted: { dropping = $0 }
-        .onReceive(NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didMountNotification)) { _ in
-            disks = DiskVolume.all
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didUnmountNotification)) { note in
-            disks = DiskVolume.all
-            if let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
-                model.forgetRecents(under: url)
-            }
-        }
-    }
-
-    private var content: some View {
-        VStack(spacing: 22) {
-            VStack(spacing: 8) {
-                Image(systemName: "chart.pie")
-                    .font(.system(size: 46))
-                    .foregroundStyle(.tint)
-                Text("Diskly").font(.largeTitle.weight(.semibold))
-                Text("Scan a folder to visualize disk usage, or drag one here.")
-                    .foregroundStyle(.secondary)
-            }
-
-            Button("Choose Folder…") { model.open() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-            ForEach(disks) { disk in
-                Button { model.openQuick(disk.url) } label: {
-                    DiskRow(disk: disk)
-                }
-                .buttonStyle(.plain)
-                .frame(width: columnWidth)
-            }
-
-            HStack(spacing: 10) {
-                ForEach(QuickLocation.all) { loc in
-                    Button { model.openQuick(loc.url) } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: loc.icon).font(.title2)
-                            Text(loc.name).font(.caption)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 62)
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .frame(width: columnWidth)
-
-            // Hide recents that are already one click away as a disk or quick item.
-            let pinned = Set((disks.map(\.url) + QuickLocation.all.map(\.url))
-                .map { $0.standardizedFileURL.path })
-            let recents = model.recents.filter { !pinned.contains($0.url.standardizedFileURL.path) }
-
-            if !recents.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("RECENT")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 4)
-                    ForEach(recents) { r in
-                        Button { model.scanRecent(r) } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder").foregroundStyle(.tint)
-                                Text(displayName(for: r.url))
-                                Spacer(minLength: 12)
-                                Text(subtitlePath(for: r.url))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1).truncationMode(.head)
-                            }
-                            .padding(.vertical, 5).padding(.horizontal, 8)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(8)
-                .frame(width: columnWidth)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-            }
-        }
-        .padding(40)
-    }
-}
-
-private struct DiskRow: View {
-    let disk: DiskVolume
-
-    var body: some View {
-        let nearFull = disk.fraction > 0.9
-        HStack(spacing: 12) {
-            Image(systemName: "internaldrive")
-                .font(.system(size: 30))
-                .foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(disk.name).fontWeight(.medium)
-                    Spacer()
-                    Text("\(disk.used.byteString) of \(disk.total.byteString)")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                GeometryReader { g in
-                    Capsule().fill(.quaternary)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(nearFull ? Color.red : Color.accentColor)
-                                .frame(width: max(3, g.size.width * disk.fraction))
-                        }
-                }
-                .frame(height: 6)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(Rectangle())
     }
 }
 
@@ -256,14 +97,6 @@ private struct Toolbar: ToolbarContent {
 }
 
 // MARK: - Path bar (breadcrumb)
-
-/// Parent-path subtitle for a recent. Uses the volume's friendly name when
-/// the parent is the volume root (otherwise the subtitle would just read "/").
-private func subtitlePath(for url: URL) -> String {
-    let parent = url.deletingLastPathComponent()
-    if parent.path == "/" { return displayName(for: parent) }
-    return parent.path
-}
 
 private struct PathBar: View {
     let model: AppModel
