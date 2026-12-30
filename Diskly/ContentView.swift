@@ -62,6 +62,12 @@ private struct Toolbar: ToolbarContent {
     @Binding var showingCleanup: Bool
 
     var body: some ToolbarContent {
+        if !showingCleanup && model.root != nil {
+            ToolbarItem(placement: .navigation) {
+                Button { model.goHome() } label: { Label("Home", systemImage: "house") }
+                    .help("Back to the start screen")
+            }
+        }
         if showingCleanup || model.root != nil {
             ToolbarItem(placement: .navigation) {
                 Button {
