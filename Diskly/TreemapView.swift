@@ -2,7 +2,7 @@
 //  TreemapView.swift
 //  Diskly
 //
-//  Squarified treemap of a folder's immediate children.
+//  Map: squarified treemap of a folder, two levels deep.
 //
 
 import SwiftUI
@@ -30,19 +30,18 @@ enum Treemap {
 
         func side() -> Double { Double(min(free.width, free.height)) }
 
-        // Worst (largest) aspect ratio in a row given the fixed side length.
-        func worst(_ row: [(node: FileNode, area: Double)], _ w: Double) -> Double {
-            guard !row.isEmpty, w > 0 else { return .infinity }
-            let s = row.reduce(0) { $0 + $1.area }
-            guard s > 0 else { return .infinity }
-            let rmax = row.map(\.area).max()!
-            let rmin = row.map(\.area).min()!
-            let w2 = w * w, s2 = s * s
-            return max(w2 * rmax / s2, s2 / (w2 * rmin))
+        // Worst (largest) aspect ratio of a row. Items arrive sorted, so its
+        // largest is the first one and its smallest the last.
+        var sum = 0.0                              // area of `row`
+        func worst(_ sum: Double, _ largest: Double, _ smallest: Double, _ w: Double) -> Double {
+            guard sum > 0, smallest > 0, w > 0 else { return .infinity }
+            let w2 = w * w, s2 = sum * sum
+            return max(w2 * largest / s2, s2 / (w2 * smallest))
         }
 
         func placeRow() {
-            let s = row.reduce(0) { $0 + $1.area }
+            let s = sum
+            sum = 0
             let w = side()
             guard s > 0, w > 0 else { row = []; return }
             let thickness = s / w
@@ -74,8 +73,10 @@ enum Treemap {
         while i < items.count {
             let item = items[i]
             let w = side()
-            if row.isEmpty || worst(row, w) >= worst(row + [item], w) {
+            if row.isEmpty || worst(sum, row[0].area, row[row.count - 1].area, w)
+                >= worst(sum + item.area, row[0].area, item.area, w) {
                 row.append(item)
+                sum += item.area
                 i += 1
             } else {
                 placeRow()
@@ -86,234 +87,254 @@ enum Treemap {
     }
 }
 
-extension FileNode {
-    /// Soft, type-derived fill. Folders read as cool neutral; files get a stable
-    /// pastel hue per extension.
-    var tileColor: Color {
-        if isAggregate {
-            return Color(hue: 0, saturation: 0, brightness: 0.55)   // neutral gray
-        }
-        if isDirectory {
-            return Color(hue: 0.58, saturation: 0.12, brightness: 0.78)
-        }
-        let ext = url.pathExtension.lowercased()
-        guard !ext.isEmpty else {
-            return Color(hue: 0, saturation: 0, brightness: 0.7)
-        }
-        var h = 5381
-        for b in ext.utf8 { h = (h &* 33) &+ Int(b) }
-        let hue = Double(((h % 360) + 360) % 360) / 360.0
-        return Color(hue: hue, saturation: 0.42, brightness: 0.82)
+private struct MapTile {
+    let node: FileNode
+    let rect: CGRect
+    let hue: Int?
+    let nested: Bool        // inside a folder's frame
+    var framed = false      // a folder showing its contents
+
+    static let header: CGFloat = 22
+
+    /// Where arrows aim: a framed folder is its header.
+    var target: CGRect {
+        framed ? CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: Self.header) : rect
     }
 }
 
-/// Memoizes the squarified layout so it isn't recomputed on hover/selection.
-@Observable final class LayoutCache {
+private final class MapCache {
     private var key = ""
-    private(set) var tiles: [Tile] = []
+    private var tiles: [MapTile] = []
 
-    func tiles(_ node: FileNode, _ version: Int, _ size: CGSize) -> [Tile] {
-        let k = "\(node.id)|\(node.size)|\(version)|\(Int(size.width))x\(Int(size.height))"
+    func tiles(_ folder: FileNode, _ version: Int, _ size: CGSize) -> (key: String, tiles: [MapTile]) {
+        let k = "\(folder.id)|\(version)|\(Int(size.width))x\(Int(size.height))"
         if k != key {
-            tiles = Treemap.layout(node.displayChildren,
-                                   in: CGRect(origin: .zero, size: size))
+            tiles = layout(folder, size)
             key = k
         }
-        return tiles
+        return (key, tiles)
+    }
+
+    private func layout(_ folder: FileNode, _ size: CGSize) -> [MapTile] {
+        let hues = Palette.indices(of: folder)
+        // Too small to see is too small to hit or announce.
+        func visible(_ r: CGRect) -> Bool { r.width >= 4 && r.height >= 4 }
+        var out: [MapTile] = []
+        for tile in Treemap.layout(folder.displayChildren, in: CGRect(origin: .zero, size: size)) {
+            let rect = tile.rect.insetBy(dx: 2, dy: 2), node = tile.node
+            guard visible(rect) else { continue }
+            var top = MapTile(node: node, rect: rect, hue: hues[node.id], nested: false)
+            var inner: [Tile] = []
+            if node.isDirectory, !node.isAggregate, rect.width >= 80, rect.height >= 64 {
+                inner = Treemap.layout(node.displayChildren, in: CGRect(
+                    x: rect.minX + 3, y: rect.minY + MapTile.header,
+                    width: rect.width - 6, height: rect.height - MapTile.header - 3))
+            }
+            top.framed = !inner.isEmpty
+            out.append(top)
+            for child in inner {
+                let rect = child.rect.insetBy(dx: 1.5, dy: 1.5)
+                if visible(rect) {
+                    out.append(MapTile(node: child.node, rect: rect, hue: top.hue, nested: true))
+                }
+            }
+        }
+        return out
     }
 }
 
-struct TreemapView<Menu: View>: View {
-    let node: FileNode
-    let version: Int
-    let markedIDs: Set<ObjectIdentifier>
-    @Binding var selected: FileNode?
-    @Binding var hovered: FileNode?
-    let onDrill: (FileNode) -> Void
-    let onToggleMark: (FileNode) -> Void
-    let onPreview: () -> Void
-    @ViewBuilder let menu: (FileNode) -> Menu
+struct MapView: View {
+    let model: AppModel
 
-    @State private var cache = LayoutCache()
+    @State private var cache = MapCache()
     @FocusState private var focused: Bool
 
     private enum Move { case left, right, up, down }
 
     var body: some View {
-        GeometryReader { geo in
-            let tiles = cache.tiles(node, version, geo.size)
-            ZStack(alignment: .topLeading) {
-                // Heavy layer: only re-renders when layout, selection, or marks
-                // change — never on hover (Equatable gate below).
-                TreemapCanvas(tiles: tiles, selectedID: selected?.id,
-                              markedIDs: markedIDs, focused: focused)
-                    .equatable()
-                // Cheap hover highlight — a single overlaid shape.
-                if let r = tiles.first(where: { $0.node === hovered })?.rect,
-                   r.width > 2, r.height > 2 {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(.white.opacity(0.18))
-                        .frame(width: r.width - 2, height: r.height - 2)
-                        .offset(x: r.minX + 1, y: r.minY + 1)
-                        .allowsHitTesting(false)
-                }
+        if let folder = model.current {
+            GeometryReader { geo in
+                chart(cache.tiles(folder, model.version, geo.size))
             }
-            .contentShape(Rectangle())
-            .accessibilityRepresentation {
-                ForEach(tiles, id: \.node.id) { tile in
-                    if tile.node.isAggregate {
-                        Button("Other, \(tile.node.aggregatedCount) items") {
-                            selected = tile.node
-                        }
-                        .accessibilityValue(tile.node.size.byteString)
-                        .accessibilityAction(named: "Open") { onDrill(tile.node) }
-                    } else {
-                        Button(tile.node.name) { selected = tile.node }
-                            .accessibilityValue(tile.node.size.byteString)
-                            .accessibilityAction(named: tile.node.isDirectory ? "Open" : "Preview") {
-                                selected = tile.node
-                                if tile.node.isDirectory { onDrill(tile.node) }
-                                else { onPreview() }
-                            }
-                            .accessibilityAction(named: "Mark for Deletion") {
-                                onToggleMark(tile.node)
-                            }
-                    }
-                }
-            }
-            // Right-click acts on the tile under the cursor (tracked via hover).
-            .contextMenu {
-                if let target = hovered { menu(target) }
-            }
-            // One tap gesture, so selection fires instantly — a separate count:2
-            // gesture would force this one to wait out the double-click window.
-            // Double-click is read from the event's click count instead.
-            .gesture(SpatialTapGesture(count: 1).onEnded { e in
-                guard let t = hit(tiles, e.location) else { selected = nil; return }
-                if NSApp.currentEvent?.clickCount == 2 { onDrill(t.node) }
-                else { selected = t.node }
-            })
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let p): hovered = hit(tiles, p)?.node
-                case .ended: hovered = nil
-                }
-            }
-            // Keyboard: arrows move selection spatially, delete toggles the mark,
-            // return drills in. Needs focus — clicking the treemap grants it.
-            .focusable()
-            .focusEffectDisabled()
-            .focused($focused)
-            .onKeyPress(.leftArrow)  { move(.left, tiles);  return .handled }
-            .onKeyPress(.rightArrow) { move(.right, tiles); return .handled }
-            .onKeyPress(.upArrow)    { move(.up, tiles);    return .handled }
-            .onKeyPress(.downArrow)  { move(.down, tiles);  return .handled }
-            .onKeyPress(.return)     { if let s = selected { onDrill(s) }; return .handled }
-            .onKeyPress(.space)      { onPreview(); return .handled }
-            .onKeyPress(.delete)        { toggleSelected(); return .handled }
-            .onKeyPress(.deleteForward) { toggleSelected(); return .handled }
+            .padding(8)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func hit(_ tiles: [Tile], _ p: CGPoint) -> Tile? {
-        tiles.first { $0.rect.contains(p) }
-    }
-
-    private func toggleSelected() {
-        if let s = selected { onToggleMark(s) }
-    }
-
-    /// Move selection to the nearest tile in `dir`. With nothing selected, picks
-    /// the first (largest) tile so the keyboard has an entry point.
-    private func move(_ dir: Move, _ tiles: [Tile]) {
-        guard let cur = tiles.first(where: { $0.node === selected }) else {
-            selected = tiles.first?.node
-            return
-        }
-        let c = CGPoint(x: cur.rect.midX, y: cur.rect.midY)
-        let next = tiles
-            .filter { t in
-                switch dir {
-                case .left:  return t.rect.midX < c.x - 1
-                case .right: return t.rect.midX > c.x + 1
-                case .up:    return t.rect.midY < c.y - 1
-                case .down:  return t.rect.midY > c.y + 1
-                }
+    private func chart(_ layout: (key: String, tiles: [MapTile])) -> some View {
+        let tiles = layout.tiles
+        let selected = highlighted(in: tiles)
+        return ZStack(alignment: .topLeading) {
+            // Heavy layer: never redrawn on hover (Equatable gate below).
+            MapCanvas(key: layout.key, tiles: tiles, selectedID: selected?.id,
+                      markedIDs: Set(model.marked.keys), focused: focused)
+                .equatable()
+            if let r = tiles.last(where: { $0.node === model.hovered })?.rect {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.white.opacity(0.18))
+                    .frame(width: r.width, height: r.height)
+                    .offset(x: r.minX, y: r.minY)
+                    .allowsHitTesting(false)
             }
-            // Distance along the travel axis, with off-axis drift penalized so
-            // an arrow tends to land on the neighbor it visually points at.
-            .min { a, b in score(a.rect, c, dir) < score(b.rect, c, dir) }
-        if let next { selected = next.node }
+        }
+        .contentShape(Rectangle())
+        .accessibilityRepresentation {
+            ForEach(tiles, id: \.node.id) { tile in
+                let node = tile.node
+                Button(tile.nested ? "\(node.title), in \(node.parent?.name ?? "")" : node.title) {
+                    model.selected = node
+                }
+                .accessibilityValue(node.size.byteString
+                                    + (model.isDoomed(node) ? ", marked for deletion" : ""))
+                .accessibilityAction(named: node.canOpen ? "Open" : "Preview") {
+                    if node.canOpen { model.drill(into: node) } else { model.startPreview(node) }
+                }
+                .accessibilityAction(named: "Mark for Deletion") { model.toggleMark(node) }
+            }
+        }
+        // Right-click acts on the tile under the cursor (tracked via hover).
+        .contextMenu {
+            if let target = model.hovered { nodeContextMenu(model, target) }
+        }
+        // One tap gesture, so selection fires instantly — a separate count:2
+        // gesture would force this one to wait out the double-click window.
+        .gesture(SpatialTapGesture().onEnded { tap in
+            focused = true
+            guard let node = hit(tiles, tap.location) else { model.selected = nil; return }
+            if NSApp.currentEvent?.clickCount == 2 { model.drill(into: node) }
+            else { model.selected = node }
+        })
+        .onContinuousHover { phase in
+            let node: FileNode? = if case .active(let p) = phase { hit(tiles, p) } else { nil }
+            if model.hovered !== node { model.hovered = node }
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.leftArrow) { move(.left, tiles) }
+        .onKeyPress(.rightArrow) { move(.right, tiles) }
+        .onKeyPress(.upArrow) { move(.up, tiles) }
+        .onKeyPress(.downArrow) { move(.down, tiles) }
+        .onKeyPress(.return) {
+            if let node = highlighted(in: tiles) { model.drill(into: node) }
+            return .handled
+        }
+        .nodeKeys(model) { highlighted(in: tiles) }
+        .onAppear { focused = true }
     }
 
-    private func score(_ r: CGRect, _ from: CGPoint, _ dir: Move) -> Double {
-        let dx = abs(Double(r.midX - from.x)), dy = abs(Double(r.midY - from.y))
-        switch dir {
-        case .left, .right: return dx + 2 * dy
-        case .up, .down:    return dy + 2 * dx
+    private func highlighted(in tiles: [MapTile]) -> FileNode? {
+        FileNode.standIn(for: model.selected, among: tiles.map(\.node))
+    }
+
+    /// The deepest tile wins: children come after their folder.
+    private func hit(_ tiles: [MapTile], _ p: CGPoint) -> FileNode? {
+        tiles.last { $0.rect.contains(p) }?.node
+    }
+
+    /// Move the selection to the nearest tile in `dir`, preferring those level
+    /// with it. With nothing selected, picks the largest.
+    private func move(_ dir: Move, _ tiles: [MapTile]) -> KeyPress.Result {
+        let node = highlighted(in: tiles)
+        guard let from = tiles.first(where: { $0.node === node })?.target else {
+            model.selected = tiles.first?.node
+            return .handled
         }
+        func score(_ r: CGRect) -> CGFloat {
+            let dx = abs(r.midX - from.midX), dy = abs(r.midY - from.midY)
+            switch dir {
+            case .left, .right:
+                return dx + 2 * dy + (r.maxY > from.minY && r.minY < from.maxY ? 0 : 10_000)
+            case .up, .down:
+                return dy + 2 * dx + (r.maxX > from.minX && r.minX < from.maxX ? 0 : 10_000)
+            }
+        }
+        let next = tiles.filter {
+            switch dir {
+            case .left: $0.target.midX < from.midX - 1
+            case .right: $0.target.midX > from.midX + 1
+            case .up: $0.target.midY < from.midY - 1
+            case .down: $0.target.midY > from.midY + 1
+            }
+        }.min { score($0.target) < score($1.target) }
+        if let next { model.selected = next.node }
+        return .handled
     }
 }
 
-/// The base treemap drawing. Equatable so SwiftUI skips redraws unless the tile
-/// set or selection actually changed.
-private struct TreemapCanvas: View, Equatable {
-    let tiles: [Tile]
+/// The base drawing. Equatable so SwiftUI skips redraws unless the layout,
+/// selection or marks changed.
+private struct MapCanvas: View, Equatable {
+    let key: String
+    let tiles: [MapTile]
     let selectedID: ObjectIdentifier?
     let markedIDs: Set<ObjectIdentifier>
     let focused: Bool
 
-    static func == (l: TreemapCanvas, r: TreemapCanvas) -> Bool {
-        l.selectedID == r.selectedID
+    static func == (l: MapCanvas, r: MapCanvas) -> Bool {
+        l.key == r.key && l.selectedID == r.selectedID && l.markedIDs == r.markedIDs
             && l.focused == r.focused              // selection color follows focus
-            && l.markedIDs == r.markedIDs
-            && l.tiles.count == r.tiles.count
-            && l.tiles.first?.node.id == r.tiles.first?.node.id
-            && l.tiles.first?.rect == r.tiles.first?.rect   // catches resize
     }
 
     var body: some View {
         Canvas { ctx, _ in
-            for tile in tiles { draw(tile, in: &ctx) }
+            var selection: Path?
+            for tile in tiles {
+                let path = draw(tile, in: &ctx)
+                if tile.node.id == selectedID { selection = path }
+            }
+            if let selection {
+                ctx.stroke(selection, with: .color(focused ? .accentColor : .secondary),
+                           lineWidth: 3)
+            }
         }
     }
 
-    private func draw(_ tile: Tile, in ctx: inout GraphicsContext) {
-        let inset = tile.rect.insetBy(dx: 1, dy: 1)
-        guard inset.width > 1.5, inset.height > 1.5 else { return }  // skip invisible
-        let path = Path(roundedRect: inset, cornerRadius: min(5, inset.height / 3))
-        let isMarked = markedIDs.contains(tile.node.id)
+    private func draw(_ tile: MapTile, in ctx: inout GraphicsContext) -> Path {
+        let rect = tile.rect, node = tile.node
+        let path = Path(roundedRect: rect, cornerRadius: min(6, rect.height / 3, rect.width / 3))
+        let marked = markedIDs.contains(node.id)
+        let doomed = marked || node.isWithin(markedIDs)
+        // Folder frames and leftovers are pale, what's inside them stronger.
+        let strong = tile.nested || (!tile.framed && !node.isDirectory)
+        ctx.fill(path, with: .color(Palette.color(tile.hue).opacity(strong ? 0.55 : 0.22)))
+        if marked { ctx.stroke(path, with: .color(.red), lineWidth: 2.5) }
 
-        ctx.fill(path, with: .color(tile.node.tileColor))
-        if isMarked {
-            ctx.fill(path, with: .color(.red.opacity(0.45)))
+        var label = ctx
+        label.clip(to: path)
+        func text(_ string: String, _ size: CGFloat, _ weight: Font.Weight,
+                  _ style: HierarchicalShapeStyle, strike: Bool = false) -> GraphicsContext.ResolvedText {
+            label.resolve(Text(string).font(.system(size: size, weight: weight))
+                .strikethrough(strike)
+                .foregroundStyle(style))
         }
-        ctx.stroke(path, with: .color(.black.opacity(0.08)), lineWidth: 1)
-        if isMarked {
-            ctx.stroke(path, with: .color(.red), lineWidth: 2)
+        // Drawing into a one-line box truncates with an ellipsis.
+        func line(_ string: GraphicsContext.ResolvedText, x: CGFloat, y: CGFloat, width: CGFloat) {
+            if width > 12 { label.draw(string, in: CGRect(x: x, y: y, width: width, height: 15)) }
         }
-        if selectedID == tile.node.id {
-            // Accent when the treemap holds keyboard focus, muted otherwise —
-            // the same focus cue a macOS list gives its selected row.
-            ctx.stroke(path, with: .color(focused ? .accentColor : .secondary),
-                       lineWidth: 2.5)
-        }
-
-        // Label only where there's room.
-        if inset.width > 54 && inset.height > 26 {
-            var label = ctx
-            label.clip(to: path)
-            label.draw(label.resolve(Text(tile.node.name)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.black.opacity(0.72))),
-                at: CGPoint(x: inset.minX + 6, y: inset.minY + 5), anchor: .topLeading)
-            if inset.height > 42 {
-                label.draw(label.resolve(Text(tile.node.size.byteString)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.black.opacity(0.5))),
-                    at: CGPoint(x: inset.minX + 6, y: inset.minY + 20), anchor: .topLeading)
+        if tile.framed {
+            let size = text(node.size.byteString, 11, .regular, .secondary)
+            var end = rect.maxX - 8
+            if rect.width > 130 {
+                label.draw(size, at: CGPoint(x: end, y: rect.minY + 11), anchor: .trailing)
+                end -= size.measure(in: rect.size).width + 8
+            }
+            var x = rect.minX + 8
+            if marked {
+                var trash = label.resolve(Image(systemName: "trash"))
+                trash.shading = .color(.red)
+                label.draw(trash, at: CGPoint(x: x, y: rect.minY + 11), anchor: .leading)
+                x += 18
+            }
+            line(text(node.name, 12, .semibold, .primary, strike: doomed),
+                 x: x, y: rect.minY + 4, width: end - x)
+        } else if rect.width > 54, rect.height > 24 {
+            line(text(node.isAggregate ? "Other" : node.name, 11, .semibold, .primary, strike: doomed),
+                 x: rect.minX + 7, y: rect.minY + 6, width: rect.width - 10)
+            if rect.height > 40 {
+                line(text(node.size.byteString, 10, .regular, .secondary),
+                     x: rect.minX + 7, y: rect.minY + 21, width: rect.width - 10)
             }
         }
+        return path
     }
 }

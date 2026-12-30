@@ -450,23 +450,8 @@ private struct ScanView: View {
         switch mode {
         case .sunburst: SunburstView(model: model)
         case .columns: ColumnsView(model: model)
-        default: treemap
-        }
-    }
-
-    @ViewBuilder private var treemap: some View {
-        @Bindable var model = model
-        if let current = model.current {
-            TreemapView(node: current,
-                        version: model.version,
-                        markedIDs: Set(model.marked.keys),
-                        selected: $model.selected,
-                        hovered: $model.hovered,
-                        onDrill: { model.drill(into: $0) },
-                        onToggleMark: { model.toggleMark($0) },
-                        onPreview: { model.togglePreview() },
-                        menu: { nodeContextMenu(model, $0) })
-                .padding(6)
+        case .map: MapView(model: model)
+        default: EmptyView()
         }
     }
 }
