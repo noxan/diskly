@@ -96,6 +96,97 @@ private final class SliceCache {
     }
 }
 
+/// The three lines in the hole.
+private struct CentreInfo: View {
+    let headline, name: String
+    let detail: String?
+    var secondary = AnyShapeStyle(.secondary)
+    let diameter: CGFloat
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(headline).font(.title.weight(.bold)).monospacedDigit()
+            Text(name).foregroundStyle(secondary)
+                .lineLimit(2).multilineTextAlignment(.center)
+            if let detail {
+                Text(detail).font(.caption).foregroundStyle(secondary)
+            }
+        }
+        .minimumScaleFactor(0.5)
+        .frame(width: diameter * 0.8)
+    }
+}
+
+// MARK: - Home
+
+/// A disk before its scan, the whole ring a button. Placed and sized like the
+/// scan's chart, so that starting one moves nothing.
+struct DiskRing: View {
+    let disk: DiskVolume
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let space = DiskSpace(capacity: disk.total, used: disk.used)
+        let name = "Scan \(disk.name)"
+        GeometryReader { geo in
+            let radius = Sunburst.radius(in: geo.size)
+            Button(action: action) {
+                ZStack {
+                    SunburstCanvas(key: "\(disk.url)|\(space.capacity)|\(space.used)", slices: [],
+                                   reserved: space.unscanned.reserved, markedIDs: [])
+                        .equatable()
+                    DiskCentre(disk: disk, diameter: radius * Sunburst.radii[0] * 2,
+                               hovering: hovering)
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(RingStyle())
+            // By distance: a hover area is the square.
+            .onContinuousHover { phase in
+                if case .active(let p) = phase {
+                    hovering = hypot(p.x - geo.size.width / 2, p.y - geo.size.height / 2) < radius
+                } else { hovering = false }
+            }
+            .help(name)
+            .accessibilityLabel(name)
+            .accessibilityValue("\(space.used.byteString) used, \(space.free.byteString) free, "
+                                + "\(space.capacity.byteString) total")
+        }
+        .padding(20)
+    }
+}
+
+private struct DiskCentre: View {
+    @Environment(\.ringPressed) private var pressed
+    let disk: DiskVolume
+    let diameter: CGFloat
+    let hovering: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.accentColor)
+                .brightness(pressed ? -0.12 : hovering ? 0.08 : 0)
+                .frame(width: diameter * 0.92, height: diameter * 0.92)
+            CentreInfo(headline: "Scan", name: disk.name,
+                       detail: "\(disk.used.byteString) of \(disk.total.byteString)",
+                       secondary: AnyShapeStyle(.white.opacity(0.85)), diameter: diameter)
+                .foregroundStyle(.white)
+        }
+    }
+}
+
+/// No chrome, and the press is the centre's to show.
+private struct RingStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.environment(\.ringPressed, configuration.isPressed)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry fileprivate var ringPressed = false
+}
+
 // MARK: - Chart
 
 private struct SunburstChart: View {
@@ -160,17 +251,10 @@ private struct SunburstChart: View {
 
     /// The current folder. Below the top level it is also the way up.
     @ViewBuilder private func centre(diameter: CGFloat) -> some View {
-        let info = VStack(spacing: 2) {
-            Text(model.sizeText(folder)).font(.title.weight(.bold)).monospacedDigit()
-            Text(folder.title).foregroundStyle(.secondary)
-                .lineLimit(2).multilineTextAlignment(.center)
-            if folder === model.root, let disk = model.disk {
-                Text("of \(disk.capacity.byteString)")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .minimumScaleFactor(0.5)
-        .frame(width: diameter * 0.8)
+        let info = CentreInfo(
+            headline: model.sizeText(folder), name: folder.title,
+            detail: folder === model.root ? model.disk.map { "of \($0.capacity.byteString)" } : nil,
+            diameter: diameter)
 
         if let parent = model.breadcrumbs.dropLast().last {
             let up = "Up to \(parent.name)"

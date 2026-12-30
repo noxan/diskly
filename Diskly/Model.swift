@@ -437,31 +437,17 @@ final class AppModel {
 
     init() { loadRecents() }
 
-    /// Show the folder picker, optionally pre-pointed near `start` so a quick
-    /// location is one click away.
-    func open(at start: URL? = nil) {
+    /// The folder picker.
+    func open() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Scan"
         panel.message = "Choose a folder to analyze"
-        // Point at the parent so the target folder is selectable in one click.
-        if let start { panel.directoryURL = start.deletingLastPathComponent() }
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             self?.scan(url)
-        }
-    }
-
-    /// Scan a quick location. If any prior grant covers it — the folder itself
-    /// or an ancestor (e.g. Home granted once covers Desktop/Downloads) — scan
-    /// instantly; otherwise open the picker to ask for access this once.
-    func openQuick(_ url: URL) {
-        if grantedBookmark(for: url) != nil {
-            scan(url)
-        } else {
-            open(at: url)
         }
     }
 
@@ -495,7 +481,7 @@ final class AppModel {
         return root
     }
 
-    /// Scan a folder dropped onto the welcome screen. Ignores files.
+    /// Scan a folder dropped onto the home screen. Ignores files.
     func scan(dropped url: URL) {
         guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
         else { return }
@@ -594,7 +580,7 @@ final class AppModel {
         }
     }
 
-    /// Return to the welcome screen, discarding the current scan. Recents persist.
+    /// Return to the home screen, discarding the current scan. Recents persist.
     func goHome() {
         scanGeneration += 1
         scanTask?.cancel()
@@ -667,7 +653,7 @@ final class AppModel {
         version += 1
     }
 
-    private func scan(_ url: URL) {
+    func scan(_ url: URL) {
         scanGeneration += 1
         let generation = scanGeneration
         scanTask?.cancel()
@@ -810,7 +796,7 @@ final class AppModel {
     }
 
     /// Drop recents living on `volume`, so ejecting a disk clears its folders
-    /// from the welcome screen. Their bookmarks are dead until it remounts.
+    /// from Open Recent. Their bookmarks are dead until it remounts.
     func forgetRecents(under volume: URL) {
         let root = volume.standardizedFileURL.path
         guard root != "/" else { return }        // boot volume can't be ejected
@@ -1285,13 +1271,7 @@ struct DiskVolume: Identifiable {
     }
 }
 
-/// Common starting points shown on the welcome screen.
-struct QuickLocation: Identifiable {
-    let name: String
-    let icon: String
-    let url: URL
-    var id: String { name }
-
+enum QuickLocation {
     /// The user's *real* home. In a sandbox, FileManager reports the container
     /// path instead, so read it from the password database.
     static var realHome: URL {
@@ -1299,15 +1279,5 @@ struct QuickLocation: Identifiable {
             return URL(fileURLWithPath: String(cString: pw.pointee.pw_dir))
         }
         return FileManager.default.homeDirectoryForCurrentUser
-    }
-
-    static var all: [QuickLocation] {
-        let home = realHome
-        return [
-            .init(name: "Home", icon: "house", url: home),
-            .init(name: "Desktop", icon: "menubar.dock.rectangle", url: home.appending(path: "Desktop")),
-            .init(name: "Downloads", icon: "arrow.down.circle", url: home.appending(path: "Downloads")),
-            .init(name: "Applications", icon: "square.grid.2x2", url: URL(filePath: "/Applications")),
-        ]
     }
 }
