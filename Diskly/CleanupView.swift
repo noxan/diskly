@@ -1,32 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct CleanupPreview: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: "broom.fill")
-                    .font(.title2)
-                    .foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("NEW").font(.caption2.bold()).foregroundStyle(.tint)
-                    Text("Clean app caches").fontWeight(.medium)
-                    Text("See what can be safely reclaimed")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
-            .shadow(radius: 8, y: 3)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 struct CleanupView: View {
     let model: AppModel
     @State private var isCleaning = false
@@ -35,6 +9,7 @@ struct CleanupView: View {
     @State private var needsAccess = false
     @State private var showCleaned = false
     @State private var confirmAll = false
+    @State private var showingStats = false
     @State private var mode: CleanupMode = .safe
     @State private var sizes: [String: Int64] = [:]
     @State private var error: String?
@@ -56,6 +31,8 @@ struct CleanupView: View {
                         Task { await scanSizes(access: access) }
                     }
                 }
+                Button("Reclaimed") { showingStats = true }
+                    .help("Lifetime stats and history")
                 Menu {
                     Button {
                         mode = .safe
@@ -123,6 +100,19 @@ struct CleanupView: View {
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
+        }
+        .sheet(isPresented: $showingStats) {
+            VStack(spacing: 0) {
+                ReclaimedStats()
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Done") { showingStats = false }
+                        .keyboardShortcut(.defaultAction)
+                }
+                .padding(12)
+            }
+            .frame(width: 640, height: 560)
         }
         .confirmationDialog(mode == .prune ? "Danger: prune everything listed?" : "Clean all safe caches?",
                             isPresented: $confirmAll) {

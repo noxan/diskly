@@ -9,6 +9,7 @@
 - count of unreadable folders (cloud-only ones excluded), with a shortcut to Full Disk Access settings; `diskly --json` reports it as `unreadable`
 
 ### Changed
+- simpler start screen: disks with free space, common and recent folders in one list, with Clean Up and Choose Folder (⌘O) below; Reclaimed stats are also on the Clean Up screen
 - disk rows on the welcome screen count purgeable space as used, matching what scans are compared against
 
 ### Fixed
