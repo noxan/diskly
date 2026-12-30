@@ -35,6 +35,7 @@ struct CleanupView: View {
     @State private var needsAccess = false
     @State private var showCleaned = false
     @State private var confirmAll = false
+    @State private var showingStats = false
     @State private var mode: CleanupMode = .safe
     @State private var sizes: [String: Int64] = [:]
     @State private var error: String?
@@ -56,6 +57,8 @@ struct CleanupView: View {
                         Task { await scanSizes(access: access) }
                     }
                 }
+                Button("Reclaimed") { showingStats = true }
+                    .help("Lifetime stats and history")
                 Menu {
                     Button {
                         mode = .safe
@@ -123,6 +126,19 @@ struct CleanupView: View {
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
+        }
+        .sheet(isPresented: $showingStats) {
+            VStack(spacing: 0) {
+                ReclaimedStats()
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Done") { showingStats = false }
+                        .keyboardShortcut(.defaultAction)
+                }
+                .padding(12)
+            }
+            .frame(width: 640, height: 560)
         }
         .confirmationDialog(mode == .prune ? "Danger: prune everything listed?" : "Clean all safe caches?",
                             isPresented: $confirmAll) {
