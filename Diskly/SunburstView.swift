@@ -170,8 +170,8 @@ private struct SunburstChart: View {
                 focusList()
             } label: {
                 VStack(spacing: 2) {
-                    Image(systemName: "chevron.up").font(.title2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "arrow.up").font(.title.weight(.bold))
+                        .foregroundStyle(.primary)
                     info
                 }
                 .frame(width: diameter, height: diameter)
