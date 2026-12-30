@@ -106,9 +106,12 @@ private struct MapTile {
     }
 }
 
+private typealias SpaceTile = (space: ReservedSpace, rect: CGRect)
+
 private final class MapCache {
     private var key = ""
     private var tiles: [MapTile] = []
+    private(set) var spaces: [SpaceTile] = []
 
     func tiles(_ folder: FileNode, _ model: AppModel, _ size: CGSize) -> (key: String, tiles: [MapTile]) {
         let k = "\(folder.id)|\(model.version)|\(Int(size.width))x\(Int(size.height))"
@@ -125,8 +128,16 @@ private final class MapCache {
         // Too small to see is too small to hit or announce.
         func visible(_ r: CGRect) -> Bool { r.width >= 4 && r.height >= 4 }
         var out: [MapTile] = []
-        for tile in Treemap.layout(model.shown(folder), in: CGRect(origin: .zero, size: size),
-                                   sorted: sorted) {
+        // Reserved parts are strips along the longer side, after the items.
+        let parts = model.parts(of: folder)
+        let wide = size.width >= size.height
+        func strip(_ from: Double, _ to: Double) -> CGRect {
+            wide ? CGRect(x: size.width * from, y: 0, width: size.width * (to - from), height: size.height)
+                : CGRect(x: 0, y: size.height * from, width: size.width, height: size.height * (to - from))
+        }
+        spaces = parts.reserved.map { ($0.space, strip($0.from, $0.to).insetBy(dx: 2, dy: 2)) }
+            .filter { visible($0.1) }
+        for tile in Treemap.layout(model.shown(folder), in: strip(0, parts.found), sorted: sorted) {
             let rect = tile.rect.insetBy(dx: 2, dy: 2), node = tile.node
             guard visible(rect) else { continue }
             var top = MapTile(node: node, rect: rect, hue: hues[node.id], nested: false)
@@ -174,7 +185,7 @@ struct MapView: View {
         let selected = highlighted(in: tiles)
         return ZStack(alignment: .topLeading) {
             // Heavy layer: never redrawn on hover (Equatable gate below).
-            MapCanvas(key: layout.key, tiles: tiles, selectedID: selected?.id,
+            MapCanvas(key: layout.key, tiles: tiles, spaces: cache.spaces, selectedID: selected?.id,
                       markedIDs: Set(model.marked.keys), focused: focused)
                 .equatable()
             if let r = tiles.last(where: { $0.node === model.hovered })?.rect {
@@ -199,6 +210,7 @@ struct MapView: View {
                 }
                 .accessibilityAction(named: "Mark for Deletion") { model.toggleMark(node) }
             }
+            ForEach(cache.spaces, id: \.space.id) { Text("\($0.space.name), \($0.space.size.byteString)") }
         }
         // Right-click acts on the tile under the cursor (tracked via hover).
         .contextMenu {
@@ -279,6 +291,7 @@ struct MapView: View {
 private struct MapCanvas: View, Equatable {
     let key: String
     let tiles: [MapTile]
+    let spaces: [SpaceTile]
     let selectedID: ObjectIdentifier?
     let markedIDs: Set<ObjectIdentifier>
     let focused: Bool
@@ -291,6 +304,19 @@ private struct MapCanvas: View, Equatable {
     var body: some View {
         Canvas { ctx, _ in
             var selection: Path?
+            for (space, rect) in spaces {
+                var label = ctx
+                let path = Path(roundedRect: rect, cornerRadius: min(6, rect.height / 3, rect.width / 3))
+                ctx.fill(path, with: .color(Palette.color(space.kind)))
+                label.clip(to: path)
+                guard rect.width > 54, rect.height > 24 else { continue }
+                for (string, size, y) in [(space.name, 11.0, 6.0), (space.size.byteString, 10.0, 21.0)]
+                where rect.height > y + 15 {
+                    label.draw(Text(string).font(.system(size: size)).foregroundStyle(.secondary),
+                               in: CGRect(x: rect.minX + 7, y: rect.minY + y,
+                                          width: rect.width - 10, height: 15))
+                }
+            }
             for tile in tiles {
                 let path = draw(tile, in: &ctx)
                 if tile.node.id == selectedID { selection = path }

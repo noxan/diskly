@@ -416,6 +416,10 @@ final class AppModel {
     private(set) var notInScan: Int64?
     /// Space of the scanned disk, read once when the scan starts. Nil for a folder.
     private(set) var disk: DiskSpace?
+    /// The full scan was cancelled: what is missing was not looked at.
+    private var incomplete = false
+    /// Moved to the Trash since the scan: still on the disk, no longer found.
+    private var trashed: Int64 = 0
     /// Nothing may be trashed while a folder rescan reads the tree off the main
     /// thread, or walks a folder whose ancestors it needs alive.
     private(set) var isReadingTree = false
@@ -567,6 +571,7 @@ final class AppModel {
                 self.unreadable = self.unreadable
                     .filter { $0.key != nodePath && !$0.key.hasPrefix(below) }
                     .merging(registry.unreadable) { _, new in new }
+                if node === self.root { self.incomplete = false }
                 self.isRescanningFolder = false
                 self.isScanning = false
                 self.scanningNode = nil
@@ -636,6 +641,8 @@ final class AppModel {
         unreadable = [:]
         notInScan = nil
         self.disk = disk
+        incomplete = false
+        trashed = 0
         isRescanningFolder = false
         return tree
     }
@@ -736,6 +743,7 @@ final class AppModel {
 
     /// Cancel an in-flight scan, keeping whatever was on screen before it.
     func cancelScan() {
+        if isLive { incomplete = true }
         scanGeneration += 1
         scanTask?.cancel()
         isScanning = false
@@ -850,6 +858,39 @@ final class AppModel {
         path = chain.reversed()
         selected = node
         hovered = nil
+    }
+
+    // MARK: Reserved space
+
+    /// What the chart of `folder` shows besides its items: only at the root of
+    /// a whole disk, and it stays after the scan so that nothing jumps.
+    func reserved(for folder: FileNode) -> [ReservedSpace] {
+        guard let disk, folder === root else { return [] }
+        let missing = isLive || incomplete
+        // A finished scan shows the same figure as the path bar.
+        let rest = missing ? disk.remainder(found: folder.size) - trashed : notInScan ?? 0
+        return [
+            ReservedSpace(kind: .unscanned,
+                          name: isLive ? "Not scanned yet" : incomplete ? "Not scanned" : "Not in scan",
+                          size: rest),
+            ReservedSpace(kind: .trashed, name: "Moved to Trash", size: trashed),
+            ReservedSpace(kind: .free, name: "Free space", size: disk.free),
+        ].filter { $0.size > 0 }
+    }
+
+    /// The circle or area of `folder`'s chart: its items fill 0..<`found`, the
+    /// reserved parts follow.
+    func parts(of folder: FileNode) -> (found: Double, reserved: [(space: ReservedSpace, from: Double, to: Double)]) {
+        let reserved = reserved(for: folder)
+        guard let disk, !reserved.isEmpty else { return (1, []) }
+        // Items are scaled to fit if the scan counts more than the disk uses.
+        let found = Double(disk.found(folder.size))
+        let whole = found + reserved.reduce(0) { $0 + Double($1.size) }
+        var at = found
+        return (found / whole, reserved.map { space in
+            defer { at += Double(space.size) }
+            return (space, at / whole, (at + Double(space.size)) / whole)
+        })
     }
 
     // MARK: Calm charts
@@ -1041,6 +1082,7 @@ final class AppModel {
         }
         ReclaimedLog.shared.record(freed, origin: .scan,
                                    source: root?.name ?? "Scanned folder")
+        trashed += freed
         marked.removeAll()
         lastError = failures.isEmpty ? nil
             : "Couldn't trash \(failures.count) item(s):\n" + failures.joined(separator: "\n")
@@ -1123,6 +1165,16 @@ nonisolated struct DiskSpace: Equatable {
     func found(_ scanned: Int64) -> Int64 { min(max(0, scanned), used) }
     /// Used space the scan has not (yet) found.
     func remainder(found scanned: Int64) -> Int64 { used - found(scanned) }
+}
+
+/// Space of a scanned disk that no folder stands for. Not a node: it can't be
+/// selected, marked or opened.
+struct ReservedSpace: Identifiable {
+    enum Kind { case unscanned, trashed, free }
+    let kind: Kind
+    let name: String
+    let size: Int64
+    var id: Kind { kind }
 }
 
 /// A mounted volume, with capacity read straight from the filesystem (no scan

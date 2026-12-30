@@ -311,6 +311,22 @@ for event in feed.drain().events {
 check(dump(stepped) == finished && model.unfinished.isEmpty, "stepped tree differs")
 model.goHome()
 
+// Reserved space: parts fill the disk, are labelled by state, and after the
+// scan the remainder is the path bar's figure.
+let diskRoot = model.begin(volume, disk: DiskSpace(capacity: 100, used: 60))
+func spaces() -> [String] { model.reserved(for: diskRoot).map { "\($0.name) \($0.size)" } }
+check(spaces() == ["Not scanned yet 60", "Free space 40"], "first frame: \(spaces())")
+step.found(diskRoot, [FileNode(name: "a", isDirectory: false, size: 45, parent: diskRoot)])
+model.apply(step)
+check(spaces() == ["Not scanned yet 15", "Free space 40"], "part way: \(spaces())")
+check(model.parts(of: diskRoot).found == 0.45 && model.parts(of: diskRoot).reserved.last!.to == 1, "shares")
+model.finish(step, unreadable: [:])
+check(spaces() == ["Not in scan 15", "Free space 40"] && model.notInScan == 15, "finished: \(spaces())")
+_ = model.begin(volume, disk: DiskSpace(capacity: 100, used: 60))
+model.cancelScan()
+check(model.reserved(for: model.root!).map(\.name) == ["Not scanned", "Free space"], "cancelled")
+model.goHome()
+
 // Fixed order while live: an item keeps the place it got, later ones follow it,
 // small ones share one "Other". Size order returns at the end.
 let live = model.begin(volume, disk: DiskSpace(capacity: 100_000, used: 90_000))

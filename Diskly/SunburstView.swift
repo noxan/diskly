@@ -38,7 +38,7 @@ private enum Sunburst {
     static let radii: [CGFloat] = [0.34, 0.61, 0.85, 1]
     static let smallest = 0.5 / 360
 
-    static func slices(of folder: FileNode, _ model: AppModel) -> [Slice] {
+    static func slices(of folder: FileNode, _ model: AppModel, found: Double) -> [Slice] {
         var out: [Slice] = []
         let hues = model.hues(folder)
         func add(_ node: FileNode, _ ring: Int, _ start: Double, _ span: Double, _ hue: Int?) {
@@ -56,13 +56,18 @@ private enum Sunburst {
                 if ring < 2, child.isDirectory { add(child, ring + 1, at, share, hue) }
             }
         }
-        add(folder, 0, 0, 1, nil)
+        add(folder, 0, 0, found, nil)
         return out
     }
 
     static func path(_ slice: Slice, center: CGPoint, radius: CGFloat) -> Path {
-        let inner = radius * radii[slice.ring], outer = radius * radii[slice.ring + 1]
-        let from = Angle.degrees(slice.start * 360 - 90), to = Angle.degrees(slice.end * 360 - 90)
+        path(ring: slice.ring, from: slice.start, to: slice.end, center: center, radius: radius)
+    }
+
+    static func path(ring: Int, from start: Double, to end: Double,
+                     center: CGPoint, radius: CGFloat) -> Path {
+        let inner = radius * radii[ring], outer = radius * radii[ring + 1]
+        let from = Angle.degrees(start * 360 - 90), to = Angle.degrees(end * 360 - 90)
         var path = Path()
         path.addArc(center: center, radius: outer, startAngle: from, endAngle: to, clockwise: false)
         path.addArc(center: center, radius: inner, startAngle: to, endAngle: from, clockwise: true)
@@ -78,7 +83,7 @@ private final class SliceCache {
     func slices(_ folder: FileNode, _ model: AppModel) -> (key: String, slices: [Slice]) {
         let k = "\(folder.id)|\(model.version)"
         if k != key {
-            slices = Sunburst.slices(of: folder, model)
+            slices = Sunburst.slices(of: folder, model, found: model.parts(of: folder).found)
             key = k
         }
         return (key, slices)
@@ -104,7 +109,8 @@ private struct SunburstChart: View {
             let shown = hovered?.node ?? folder
 
             ZStack {
-                SunburstCanvas(key: key, slices: slices, selectedID: selected?.id,
+                SunburstCanvas(key: key, slices: slices,
+                               reserved: model.parts(of: folder).reserved, selectedID: selected?.id,
                                markedIDs: Set(model.marked.keys))
                     .equatable()
                 // Hover is one overlaid shape; the canvas does not redraw.
@@ -117,6 +123,10 @@ private struct SunburstChart: View {
                     Text(size(of: shown)).font(.title.weight(.bold)).monospacedDigit()
                     Text(shown.title).foregroundStyle(.secondary)
                         .lineLimit(2).multilineTextAlignment(.center)
+                    if shown === model.root, let disk = model.disk {
+                        Text("of \(disk.capacity.byteString)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .minimumScaleFactor(0.5)
                 .frame(width: radius * Sunburst.radii[0] * 1.6)
@@ -165,6 +175,7 @@ private struct SunburstChart: View {
             .map { "\($0.name), \($0.size.byteString)" }.joined(separator: "; ")
         return "Sunburst chart of \(folder.name), \(size(of: folder)). "
             + "Largest: \(largest). The list beside it has every item."
+            + model.reserved(for: folder).map { " \($0.name): \($0.size.byteString)." }.joined()
     }
 
     private func size(of node: FileNode) -> String { model.sizeText(node) }
@@ -228,6 +239,7 @@ private struct SunburstChart: View {
 private struct SunburstCanvas: View, Equatable {
     let key: String
     let slices: [Slice]
+    let reserved: [(space: ReservedSpace, from: Double, to: Double)]     // inner ring
     let selectedID: ObjectIdentifier?
     let markedIDs: Set<ObjectIdentifier>
 
@@ -241,6 +253,12 @@ private struct SunburstCanvas: View, Equatable {
             let radius = max(0, min(size.width, size.height) / 2)
             let background = GraphicsContext.Shading.color(Color(nsColor: .windowBackgroundColor))
             var selection: Path?
+            for part in reserved {
+                let path = Sunburst.path(ring: 0, from: part.from, to: part.to,
+                                         center: center, radius: radius)
+                ctx.fill(path, with: .color(Palette.color(part.space.kind)))
+                ctx.stroke(path, with: background, lineWidth: 1.5)
+            }
             for slice in slices {
                 let path = Sunburst.path(slice, center: center, radius: radius)
                 let marked = slice.node.isWithin(markedIDs)
@@ -267,41 +285,48 @@ private struct Legend: View {
         let rows = model.listed(folder)
         let hues = model.hues(folder)
         let highlighted = FileNode.standIn(for: model.selected, among: rows)
-        List(selection: Binding(
-            get: { highlighted?.id },
-            set: { id in model.selected = rows.first { $0.id == id } }
-        )) {
-            ForEach(rows) { node in
-                NodeRow(node: node, marked: model.isDoomed(node)) {
-                    if node.isSharedOnly {
-                        Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
-                    } else {
-                        LegendDot(color: Palette.color(hues[node.id]))
+        let reserved = model.reserved(for: folder)
+        VStack(spacing: 0) {
+            List(selection: Binding(
+                get: { highlighted?.id },
+                set: { id in model.selected = rows.first { $0.id == id } }
+            )) {
+                ForEach(rows) { node in
+                    NodeRow(node: node, marked: model.isDoomed(node)) {
+                        if node.isSharedOnly {
+                            Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 9, height: 9)
+                        } else {
+                            LegendDot(color: Palette.color(hues[node.id]))
+                        }
                     }
+                    .listRowSeparator(.hidden)
                 }
-                .listRowSeparator(.hidden)
+            }
+            .scrollContentBackground(.hidden)
+            .contextMenu(forSelectionType: FileNode.ID.self) { ids in
+                if let node = rows.first(where: { ids.contains($0.id) }) {
+                    nodeContextMenu(model, node)
+                }
+            } primaryAction: { ids in
+                if let node = rows.first(where: { ids.contains($0.id) }) { model.drill(into: node) }
+            }
+            .focused($focused)
+            .onKeyPress(.return) {
+                if let highlighted { model.drill(into: highlighted) }
+                return .handled
+            }
+            .onKeyPress(.leftArrow) { model.goUp(); return .handled }
+            .onKeyPress(.rightArrow) {
+                if let highlighted { model.drill(into: highlighted) }
+                return .handled
+            }
+            .nodeKeys(model) { highlighted }
+            .accessibilityLabel("Contents of \(folder.name)\(model.isLive ? "" : ", largest first")")
+            .onAppear { focused = true }
+            if !reserved.isEmpty {
+                Divider()
+                ReservedRows(spaces: reserved).padding(.horizontal, 18).padding(.vertical, 10)
             }
         }
-        .scrollContentBackground(.hidden)
-        .contextMenu(forSelectionType: FileNode.ID.self) { ids in
-            if let node = rows.first(where: { ids.contains($0.id) }) {
-                nodeContextMenu(model, node)
-            }
-        } primaryAction: { ids in
-            if let node = rows.first(where: { ids.contains($0.id) }) { model.drill(into: node) }
-        }
-        .focused($focused)
-        .onKeyPress(.return) {
-            if let highlighted { model.drill(into: highlighted) }
-            return .handled
-        }
-        .onKeyPress(.leftArrow) { model.goUp(); return .handled }
-        .onKeyPress(.rightArrow) {
-            if let highlighted { model.drill(into: highlighted) }
-            return .handled
-        }
-        .nodeKeys(model) { highlighted }
-        .accessibilityLabel("Contents of \(folder.name)\(model.isLive ? "" : ", largest first")")
-        .onAppear { focused = true }
     }
 }

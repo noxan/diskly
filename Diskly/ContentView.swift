@@ -256,7 +256,9 @@ private struct ScanView: View {
         // Stacked, not inset: lists would otherwise scroll under the bars.
         VStack(spacing: 0) {
             Group {
-                if let current = model.current, current.children.isEmpty {
+                // A disk has its reserved space to show from the first frame.
+                if let current = model.current, current.children.isEmpty,
+                   model.reserved(for: current).isEmpty {
                     if model.isScanning {
                         ProgressView("Scanning…")
                     } else {

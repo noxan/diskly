@@ -72,6 +72,15 @@ enum Palette {
         return hues[index]
     }
 
+    /// Neutral, apart from the grey of small folders and from each other.
+    static func color(_ reserved: ReservedSpace.Kind) -> Color {
+        switch reserved {
+        case .unscanned: dynamic(light: 0xcdcdcd, dark: 0x4d4d4d)
+        case .trashed: dynamic(light: 0xbdbdbd, dark: 0x606060)
+        case .free: dynamic(light: 0xe9e9e9, dark: 0x303030)
+        }
+    }
+
     /// Node → hue index for `nodes`, in order.
     static func indices(of nodes: [FileNode]) -> [ObjectIdentifier: Int] {
         Dictionary(uniqueKeysWithValues: nodes.prefix(hues.count)
@@ -175,6 +184,30 @@ struct NodeRow<Icon: View>: View {
         .help(node.isSharedOnly ? FileNode.sharedHelp : "")
         .accessibilityElement(children: .combine)
         .accessibilityValue(marked ? "Marked for deletion" : "")
+    }
+}
+
+/// The reserved parts, below the items in the legend: text, not rows.
+struct ReservedRows: View {
+    let spaces: [ReservedSpace]
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(spaces) { space in
+                HStack(spacing: 8) {
+                    Circle().fill(Palette.color(space.kind))
+                        .strokeBorder(.secondary, lineWidth: 0.5)
+                        .frame(width: 9, height: 9)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(space.name)
+                    Spacer(minLength: 8)
+                    Text(space.size.byteString).monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 
