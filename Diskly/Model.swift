@@ -35,6 +35,8 @@ func displayName(for url: URL) -> String {
 nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     let name: String
     let isDirectory: Bool
+    /// Holds data that is charged elsewhere. Folders: somewhere below.
+    var isShared = false
     var size: Int64
     var children: [FileNode]
     /// What data `size` is charged for (nil for zeroed copies),
@@ -52,8 +54,6 @@ nonisolated final class FileNode: Identifiable, Equatable, @unchecked Sendable {
     // Set on the synthetic "Other" node that merges the small-item tail.
     var isAggregate = false
     var aggregatedCount = 0
-    /// Holds data that is charged elsewhere. Folders: somewhere below.
-    var isShared = false
 
     var id: ObjectIdentifier { ObjectIdentifier(self) }
 
