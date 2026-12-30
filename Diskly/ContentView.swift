@@ -30,6 +30,8 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: model.previewing)
+        // The chart and the list beside it stay whole.
+        .frame(minWidth: 800, minHeight: 520)
         .toolbar {
             Toolbar(model: model, mode: $mode, showingCleanup: $showingCleanup)
         }
