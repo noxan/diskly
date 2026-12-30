@@ -1,3 +1,5 @@
+<img src=".github/icon.png" alt="Diskly icon" width="80" height="80">
+
 # Diskly
 
 A fast, native macOS disk usage visualizer.
