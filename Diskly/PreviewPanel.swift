@@ -65,7 +65,7 @@ struct PreviewPanel: View {
         HStack(spacing: 8) {
             Image(systemName: node.isAggregate ? "ellipsis.circle.fill"
                   : node.isDirectory ? "folder.fill" : "doc.fill")
-                .foregroundStyle(node.tileColor)
+                .foregroundStyle(.secondary)
                 .imageScale(.small)
             Text(node.isAggregate ? "Other" : node.name)
                 .lineLimit(1).truncationMode(.middle)

@@ -5,16 +5,23 @@
 ### Added
 - `diskly` command-line tool, bundled in Diskly.app (or `make cli`): size breakdown with bar chart or JSON, for shells and agents; see `diskly --help`
 - cleanup targets for Ardia and Zen browser caches, Codex runtimes, and the Photos search index (Photos must be quit)
+- four ways to look at a scan, picked in the toolbar, the View menu or with ⌘1–4: Sunburst (default, with a list beside it), Columns, a two-level Map and Largest Files
+- "Shared" rows for folders and files whose data is counted elsewhere
 - "Not in scan" entry on whole-disk scans: used space the scan did not find in files
 - count of unreadable folders (cloud-only ones excluded), with a shortcut to Full Disk Access settings; `diskly --json` reports it as `unreadable`
 
 ### Changed
+- the sidebar is gone: a path bar at the bottom holds the breadcrumbs, scan progress and what the scan left out; the toolbar has Up (⌘[) instead of Home
+- colours show which folder something belongs to instead of its file type
 - simpler start screen: disks with free space, common and recent folders in one list, with Clean Up and Choose Folder (⌘O) below; Reclaimed stats are also on the Clean Up screen
 - disk rows on the welcome screen count purgeable space as used, matching what scans are compared against
 
 ### Fixed
 - crashes and wrong totals when trashing items during or right after a folder rescan
 - APFS clones (e.g. bun's `node_modules`) and hardlinks count once instead of once per copy
+- items marked inside a marked folder are no longer counted twice
+- the Delete key now marks items, not only backspace
+- the map no longer shows outdated tiles after a change below its largest one
 - network mounts, grafted system images and, on `/` scans, other mounted disk images no longer inflate totals
 
 ## v0.11.0 — 2026-11-02

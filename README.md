@@ -4,9 +4,9 @@
 
 A fast, native macOS disk usage visualizer.
 
-Pick a folder and Diskly draws a squarified treemap of what's eating your space,
-with a sortable size breakdown alongside it. Mark the junk, review it, send it to
-the Trash in one pass.
+Pick a folder and Diskly draws a sunburst of what's eating your space, with the
+folder's contents listed largest first beside it. Mark the junk, review it, send
+it to the Trash in one pass.
 
 <p>
   <a href="https://github.com/noxan/diskly/releases/latest">
@@ -82,9 +82,13 @@ right-click Diskly in Applications → **Open** → **Open** in the prompt, or g
 
 ## Features
 
-- **Treemap** — every file sized by disk usage, colored by type; click to select,
-  double-click or the chevron to drill in, breadcrumb to navigate back.
-- **Size breakdown** — sidebar list of the current folder's contents, largest first.
+- **Four views** (toolbar, View menu or ⌘1–4):
+  - **Sunburst**: three levels as rings, with a list of the current folder.
+  - **Columns**: one column per folder, as in Finder.
+  - **Map**: a treemap two levels deep.
+  - **Largest Files**: the 100 biggest files below the current folder.
+- **Navigate** — double-click or Return to open, ⌘[ to go up, or the path bar.
+  Space previews, Delete marks.
 - **Mark & clean** — stage items for deletion (shown in red), review the total, then
   Move to Trash together.
 - **Fast scans** — directories scanned in parallel across cores, with a live item

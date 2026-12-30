@@ -112,7 +112,10 @@ nonisolated final class DirRegistry: @unchecked Sendable {
             } else if key.link != 0 {
                 claimed.insert(Self.linkClaim(key))
             }
-            if entries[i].size == 0 { entries[i].shared = nil }
+            if entries[i].size == 0 {
+                entries[i].shared = nil
+                entries[i].isShared = true
+            }
         }
     }
 
@@ -253,6 +256,7 @@ nonisolated enum Scanner {
     struct DirEntry {
         let name: String; let isDir: Bool; let isLink: Bool; var size: Int64
         var shared: ShareKey? = nil
+        var isShared = false       // zeroed: charged to another holder
     }
 
     /// Read a directory in one `getattrlistbulk(2)` syscall per batch — name,
