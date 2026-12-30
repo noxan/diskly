@@ -449,6 +449,7 @@ private struct ScanView: View {
     @ViewBuilder private var content: some View {
         switch mode {
         case .sunburst: SunburstView(model: model)
+        case .columns: ColumnsView(model: model)
         default: treemap
         }
     }
