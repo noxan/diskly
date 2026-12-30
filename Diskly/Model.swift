@@ -571,6 +571,11 @@ final class AppModel {
                 self.unreadable = self.unreadable
                     .filter { $0.key != nodePath && !$0.key.hasPrefix(below) }
                     .merging(registry.unreadable) { _, new in new }
+                // A cancelled scan is now complete: what is still missing is "not in scan".
+                if node === self.root, self.incomplete, let disk = self.disk {
+                    let gap = disk.remainder(found: node.size) - self.trashed
+                    self.notInScan = gap > 0 ? gap : nil
+                }
                 if node === self.root { self.incomplete = false }
                 self.isRescanningFolder = false
                 self.isScanning = false

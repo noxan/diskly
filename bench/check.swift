@@ -30,12 +30,16 @@ check(DiskSpace(capacity: 100, used: 150).free == 0 && DiskSpace(capacity: 100, 
 let none = DiskSpace(capacity: 0, used: 0)
 check(none.free == 0 && none.found(5) == 0 && none.remainder(found: 5) == 0, "empty disk")
 
-// Cancelled scan, then a rescan: a partial tree has no remainder.
+// Cancelled scan: a partial tree has no "not in scan". Rescanning its root
+// completes it, and then it does.
 model.scan(dropped: volume)
 model.cancelScan()
+check(model.notInScan == nil, "remainder after a cancelled scan")
 model.rescan(model.root!)
 await settle()
-check(model.notInScan == nil, "remainder after a cancelled scan")
+let missing = model.disk!.remainder(found: model.root!.size)
+check(missing > 0 && model.notInScan == missing, "remainder after completing a cancelled scan")
+check(model.reserved(for: model.root!).first?.size == missing, "chart lost the remainder")
 
 model.scan(dropped: volume)
 await settle()
