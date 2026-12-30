@@ -905,6 +905,7 @@ final class AppModel {
         var placed: [FileNode] = []
         var ids: Set<ObjectIdentifier> = []
         var other: FileNode?
+        var hues: [ObjectIdentifier: Int] = [:]
         var shown: [FileNode] = []
         var version = -1
     }
@@ -932,6 +933,18 @@ final class AppModel {
         } else if rest.count > 1 {
             order.other = FileNode.aggregate(of: rest, parent: folder)
         }
+        // Free slots go in place order. After that only an item of 1/50 of the
+        // folder takes one, from the smallest holder under 1/100; else no hue moves.
+        for node in order.placed where order.hues.count < Self.hueSlots {
+            if order.hues[node.id] == nil { order.hues[node.id] = order.hues.count }
+        }
+        for node in order.placed.sorted(by: { $0.size > $1.size })
+        where order.hues[node.id] == nil && node.size >= folder.size / 50 {
+            guard let holder = order.placed
+                .filter({ order.hues[$0.id] != nil && $0.size < folder.size / 100 })
+                .min(by: { $0.size < $1.size }) else { break }
+            order.hues[node.id] = order.hues.removeValue(forKey: holder.id)
+        }
         order.shown = order.placed + (rest.count > 1 ? [order.other!] : rest)
         order.version = version
         orders[folder.id] = order
@@ -950,9 +963,14 @@ final class AppModel {
             + folder.children.filter { $0.size == 0 && $0.isShared }.sorted { $0.name < $1.name }
     }
 
-    /// The items that may carry a hue, in hue order.
-    func ranked(_ folder: FileNode) -> [FileNode] {
-        isLive ? order(of: folder).placed : folder.sortedChildren
+    nonisolated static let hueSlots = 6
+
+    /// Node → hue index for the items of `folder`: its largest, or while live
+    /// whichever hold a slot.
+    func hues(_ folder: FileNode) -> [ObjectIdentifier: Int] {
+        guard !isLive else { return order(of: folder).hues }
+        return Dictionary(uniqueKeysWithValues: folder.sortedChildren.prefix(Self.hueSlots)
+            .enumerated().map { ($1.id, $0) })
     }
 
     // MARK: Largest files

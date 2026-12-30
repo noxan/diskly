@@ -81,12 +81,6 @@ enum Palette {
         }
     }
 
-    /// Node → hue index for `nodes`, in order.
-    static func indices(of nodes: [FileNode]) -> [ObjectIdentifier: Int] {
-        Dictionary(uniqueKeysWithValues: nodes.prefix(hues.count)
-            .enumerated().map { ($1.id, $0) })
-    }
-
     private static func dynamic(light: Int, dark: Int) -> Color {
         func rgb(_ v: Int) -> NSColor {
             NSColor(srgbRed: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255,
@@ -99,9 +93,6 @@ enum Palette {
 }
 
 extension AppModel {
-    /// Node → hue index for the items of `folder`.
-    func hues(_ folder: FileNode) -> [ObjectIdentifier: Int] { Palette.indices(of: ranked(folder)) }
-
     func sizeText(_ node: FileNode) -> String {
         if isRescanningFolder && scanningNode === node { return scannedBytes.byteStringFixed }
         return isLive && unfinished.contains(node.id) ? node.size.byteStringFixed : node.sizeText

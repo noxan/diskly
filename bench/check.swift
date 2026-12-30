@@ -367,7 +367,11 @@ _ = arrive("small", 2)
 check(order() == ["b", "Other"], "small items: \(order())")
 let c = arrive("c", 900)
 check(order() == ["b", "c", "Other"], "appended after earlier: \(order())")
-check(model.ranked(live).map(\.name) == ["b", "c"], "hue order")
+func hued() -> [String: Int] {
+    let hues = model.hues(model.root!)
+    return Dictionary(uniqueKeysWithValues: model.root!.children.compactMap { n in hues[n.id].map { (n.name, $0) } })
+}
+check(hued() == ["b": 0, "c": 1], "hue order: \(hued())")
 check(model.listed(live).map(\.name) == ["b", "c", "Other"], "list order")
 model.drill(into: model.shown(live).last!)
 _ = arrive("tinier", 1)
@@ -376,6 +380,23 @@ step.finished(live, live.children)
 model.finish(step, unreadable: [:])
 check(order().first == c.name && !model.isLive, "not settled: \(order())")
 check(model.notInScan == 90_000 - live.size, "remainder differs from the disk's")
+model.goHome()
+
+// Tiny items first, a big one last: it takes the slot of the smallest tiny one.
+// The others keep theirs.
+let late = model.begin(volume, disk: nil)
+for (name, size): (String, Int64) in [("t1", 9), ("t2", 3), ("mid", 4000), ("t3", 5), ("t4", 6), ("t5", 7), ("waiting", 8)] {
+    step.found(late, [FileNode(name: name, isDirectory: false, size: size, parent: late)])
+    model.apply(step)
+    _ = model.shown(late)
+}
+let held = hued()
+check(held.count == 6 && held["waiting"] == nil, "first six: \(held)")
+step.found(late, [FileNode(name: "big", isDirectory: false, size: 100_000, parent: late)])
+model.apply(step)
+var expected = held
+expected["big"] = expected.removeValue(forKey: "t2")
+check(hued() == expected, "late big item: \(hued()), before \(held)")
 model.goHome()
 
 // Bytes from below the live levels, until the folder's own children arrive.
