@@ -64,7 +64,7 @@ struct ColumnsView: View {
         )) {
             ForEach(rows) { node in
                 NodeRow(node: node, marked: model.isDoomed(node), chevron: node.isDirectory,
-                        busy: model.isScanning && model.unfinished.contains(node.id)) {
+                        busy: model.isLive && model.unfinished.contains(node.id)) {
                     Image(systemName: node.isDirectory ? "folder.fill" : "doc")
                         .rowTint(.tint)
                 }
