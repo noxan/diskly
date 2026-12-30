@@ -21,6 +21,7 @@ struct DisklyApp: App {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(updater: updaterController.updater)
             }
+            ViewModeCommands()
         }
     }
 }
