@@ -40,21 +40,21 @@ struct Welcome: View {
                 ForEach(disks) { disk in
                     HomeRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive",
                             title: disk.name, trailing: disk.freeText,
-                            button: "Scan", help: "Scan \(disk.name)",
+                            help: "Scan \(disk.name)",
                             isDefault: disk.id == disks.first?.id) {
                         model.scan(disk.url)
                     } detail: {
                         CapacityBar(fraction: disk.fraction)
                     }
                 }
-                HomeRow(icon: "folder", title: "Other folder", button: "Choose…",
+                HomeRow(icon: "folder", title: "Other folder",
                         help: "Choose a folder to scan (⌘O)") {
                     model.open()
                 } detail: {
                     Text("Or drop one anywhere in this window")
                 }
             }
-            HomeRow(icon: "sparkles", title: "Clean Up", button: "Review",
+            HomeRow(icon: "sparkles", title: "Clean Up",
                     help: "Review what can be cleaned up", action: cleanUp) {
                 Text("Clear caches of browsers, apps and developer tools")
             }
@@ -64,39 +64,55 @@ struct Welcome: View {
     }
 }
 
-/// One card of the home screen: what it is, and a button at the end.
+/// One card of the home screen: the whole of it is the button.
 private struct HomeRow<Detail: View>: View {
     let icon: String
     let title: String
     var trailing = ""
-    let button: String
-    let help: String        // what the button does
+    let help: String        // what a click does
     var isDefault = false   // Return presses it
     let action: () -> Void
     @ViewBuilder let detail: Detail
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundStyle(.secondary)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+                    }
+                    detail.font(.caption).foregroundStyle(.secondary)
                 }
-                detail.font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            Button(action: action) { Text(button).frame(minWidth: 58) }
-                .keyboardShortcut(isDefault ? .defaultAction : nil)
-                .help(help)
-                .accessibilityLabel(help)
+            .padding(12)
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .buttonStyle(CardButtonStyle(hovering: hovering))
+        .onHover { hovering = $0 }
+        .keyboardShortcut(isDefault ? .defaultAction : nil)
+        .help(help)
+        .accessibilityLabel(trailing.isEmpty ? help : "\(help), \(trailing)")
+    }
+}
+
+private struct CardButtonStyle: ButtonStyle {
+    let hovering: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let card = RoundedRectangle(cornerRadius: 10)
+        configuration.label
+            .background(.quaternary.opacity(0.5), in: card)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.1 : hovering ? 0.05 : 0), in: card)
+            .contentShape([.interaction, .focusEffect], card)
     }
 }
 
