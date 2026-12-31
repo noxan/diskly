@@ -7,6 +7,9 @@
 
 import SwiftUI
 
+/// Between a headline and what belongs to it, so the two read as one.
+private let headlineSpacing: CGFloat = 2
+
 struct Welcome: View {
     let model: AppModel
     let cleanUp: () -> Void
@@ -32,9 +35,11 @@ struct Welcome: View {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable().frame(width: 72, height: 72)
                     .accessibilityHidden(true)
-                Text("Diskly").font(.largeTitle.bold())
-                    .accessibilityAddTraits(.isHeader)
-                Text("See what's filling your disk").font(.title3).foregroundStyle(.secondary)
+                VStack(spacing: headlineSpacing) {
+                    Text("Diskly").font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("See what's filling your disk").font(.title3).foregroundStyle(.secondary)
+                }
             }
             VStack(spacing: 8) {
                 ForEach(disks) { disk in
@@ -82,7 +87,7 @@ private struct HomeRow<Detail: View>: View {
                     .font(.title2)
                     .foregroundStyle(.secondary)
                     .frame(width: 28)
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: headlineSpacing) {
                     HStack {
                         Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                         Spacer()
