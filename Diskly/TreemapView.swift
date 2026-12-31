@@ -222,7 +222,8 @@ struct MapView: View {
         .gesture(SpatialTapGesture().onEnded { tap in
             focused = true
             guard let node = hit(tiles, tap.location) else { model.selected = nil; return }
-            if NSApp.currentEvent?.clickCount == 2 { model.drill(into: node) }
+            // Not the second half of a double click that began on the home screen.
+            if NSApp.currentEvent?.clickCount == 2, model.selected === node { model.drill(into: node) }
             else { model.selected = node }
         })
         .onContinuousHover { phase in

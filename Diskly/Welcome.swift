@@ -7,6 +7,9 @@
 
 import SwiftUI
 
+/// Between a headline and what belongs to it, so the two read as one.
+private let headlineSpacing: CGFloat = 2
+
 struct Welcome: View {
     let model: AppModel
     let cleanUp: () -> Void
@@ -32,71 +35,101 @@ struct Welcome: View {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable().frame(width: 72, height: 72)
                     .accessibilityHidden(true)
-                Text("Diskly").font(.largeTitle.bold())
-                    .accessibilityAddTraits(.isHeader)
-                Text("See what's filling your disk").font(.title3).foregroundStyle(.secondary)
+                VStack(spacing: headlineSpacing) {
+                    Text("Diskly").font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("See what's filling your disk").font(.title3).foregroundStyle(.secondary)
+                }
             }
             VStack(spacing: 8) {
                 ForEach(disks) { disk in
                     HomeRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive",
                             title: disk.name, trailing: disk.freeText,
-                            button: "Scan", help: "Scan \(disk.name)",
+                            fraction: disk.fraction,
+                            help: "Scan \(disk.name)",
                             isDefault: disk.id == disks.first?.id) {
                         model.scan(disk.url)
-                    } detail: {
-                        CapacityBar(fraction: disk.fraction)
                     }
                 }
-                HomeRow(icon: "folder", title: "Other folder", button: "Choose…",
+                HomeRow(icon: "folder", title: "Other folder",
+                        note: "Or drop one anywhere in this window",
                         help: "Choose a folder to scan (⌘O)") {
                     model.open()
-                } detail: {
-                    Text("Or drop one anywhere in this window")
                 }
             }
-            HomeRow(icon: "sparkles", title: "Clean Up", button: "Review",
-                    help: "Review what can be cleaned up", action: cleanUp) {
-                Text("Clear caches of browsers, apps and developer tools")
-            }
+            HomeRow(icon: "sparkles", title: "Clean Up",
+                    note: "Clear caches of browsers, apps and developer tools",
+                    help: "Review what can be cleaned up", action: cleanUp)
         }
         .frame(width: 420)
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
 }
 
-/// One card of the home screen: what it is, and a button at the end.
-private struct HomeRow<Detail: View>: View {
+/// One card of the home screen: the whole of it is the button.
+private struct HomeRow: View {
     let icon: String
     let title: String
     var trailing = ""
-    let button: String
-    let help: String        // what the button does
+    var note = ""           // the second line, unless there is a usage bar
+    var fraction: Double?
+    let help: String        // what a click does
     var isDefault = false   // Return presses it
     let action: () -> Void
-    @ViewBuilder let detail: Detail
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundStyle(.secondary)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28)
+                ZStack(alignment: .leading) {
+                    // Two lines of text set the height, so every card is the same size.
+                    VStack(spacing: headlineSpacing) {
+                        Text(" ")
+                        Text(" ").font(.caption)
+                    }
+                    .hidden()
+                    VStack(alignment: .leading, spacing: headlineSpacing) {
+                        HStack {
+                            Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+                        }
+                        if let fraction {
+                            CapacityBar(fraction: fraction)
+                        } else {
+                            Text(note).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                detail.font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            Button(action: action) { Text(button).frame(minWidth: 58) }
-                .keyboardShortcut(isDefault ? .defaultAction : nil)
-                .help(help)
-                .accessibilityLabel(help)
+            .padding(.horizontal, 12).padding(.vertical, 10)
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .buttonStyle(CardButtonStyle(hovering: hovering))
+        .onHover { hovering = $0 }
+        .keyboardShortcut(isDefault ? .defaultAction : nil)
+        // The default button no longer looks like one, so the tooltip says it.
+        .help(isDefault ? "\(help) (Return)" : help)
+        .accessibilityLabel([help, trailing, note].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityInputLabels([title, help])    // Voice Control: "click Clean Up"
+    }
+}
+
+private struct CardButtonStyle: ButtonStyle {
+    let hovering: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let card = RoundedRectangle(cornerRadius: 10)
+        configuration.label
+            .background(.quaternary.opacity(0.5), in: card)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.1 : hovering ? 0.05 : 0), in: card)
+            .contentShape([.interaction, .focusEffect], card)
     }
 }
 
