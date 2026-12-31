@@ -45,24 +45,21 @@ struct Welcome: View {
                 ForEach(disks) { disk in
                     HomeRow(icon: disk.url.path == "/" ? "internaldrive" : "externaldrive",
                             title: disk.name, trailing: disk.freeText,
+                            fraction: disk.fraction,
                             help: "Scan \(disk.name)",
                             isDefault: disk.id == disks.first?.id) {
                         model.scan(disk.url)
-                    } detail: {
-                        CapacityBar(fraction: disk.fraction)
                     }
                 }
                 HomeRow(icon: "folder", title: "Other folder",
+                        note: "Or drop one anywhere in this window",
                         help: "Choose a folder to scan (⌘O)") {
                     model.open()
-                } detail: {
-                    Text("Or drop one anywhere in this window")
                 }
             }
             HomeRow(icon: "sparkles", title: "Clean Up",
-                    help: "Review what can be cleaned up", action: cleanUp) {
-                Text("Clear caches of browsers, apps and developer tools")
-            }
+                    note: "Clear caches of browsers, apps and developer tools",
+                    help: "Review what can be cleaned up", action: cleanUp)
         }
         .frame(width: 420)
         .padding(.horizontal, 20).padding(.vertical, 12)
@@ -70,14 +67,15 @@ struct Welcome: View {
 }
 
 /// One card of the home screen: the whole of it is the button.
-private struct HomeRow<Detail: View>: View {
+private struct HomeRow: View {
     let icon: String
     let title: String
     var trailing = ""
+    var note = ""           // the second line, unless there is a usage bar
+    var fraction: Double?
     let help: String        // what a click does
     var isDefault = false   // Return presses it
     let action: () -> Void
-    @ViewBuilder let detail: Detail
     @State private var hovering = false
 
     var body: some View {
@@ -100,7 +98,11 @@ private struct HomeRow<Detail: View>: View {
                             Spacer()
                             Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
                         }
-                        detail.font(.caption).foregroundStyle(.secondary)
+                        if let fraction {
+                            CapacityBar(fraction: fraction)
+                        } else {
+                            Text(note).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Image(systemName: "chevron.right")
@@ -112,8 +114,10 @@ private struct HomeRow<Detail: View>: View {
         .buttonStyle(CardButtonStyle(hovering: hovering))
         .onHover { hovering = $0 }
         .keyboardShortcut(isDefault ? .defaultAction : nil)
-        .help(help)
-        .accessibilityLabel(trailing.isEmpty ? help : "\(help), \(trailing)")
+        // The default button no longer looks like one, so the tooltip says it.
+        .help(isDefault ? "\(help) (Return)" : help)
+        .accessibilityLabel([help, trailing, note].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityInputLabels([title, help])    // Voice Control: "click Clean Up"
     }
 }
 
