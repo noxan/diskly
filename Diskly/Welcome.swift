@@ -87,19 +87,27 @@ private struct HomeRow<Detail: View>: View {
                     .font(.title2)
                     .foregroundStyle(.secondary)
                     .frame(width: 28)
-                VStack(alignment: .leading, spacing: headlineSpacing) {
-                    HStack {
-                        Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+                ZStack(alignment: .leading) {
+                    // Two lines of text set the height, so every card is the same size.
+                    VStack(spacing: headlineSpacing) {
+                        Text(" ")
+                        Text(" ").font(.caption)
                     }
-                    detail.font(.caption).foregroundStyle(.secondary)
+                    .hidden()
+                    VStack(alignment: .leading, spacing: headlineSpacing) {
+                        HStack {
+                            Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(trailing).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+                        }
+                        detail.font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(12)
+            .padding(.horizontal, 12).padding(.vertical, 10)
         }
         .buttonStyle(CardButtonStyle(hovering: hovering))
         .onHover { hovering = $0 }
